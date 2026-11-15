@@ -1,0 +1,5 @@
+/bin/
+/dist/
+/data/
+coverage.out
+.DS_Store
