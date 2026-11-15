@@ -1,53 +1,122 @@
-# gpt-tv
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
+    <img alt="gpt-tv — your LG TV, by voice. A GPT-Home plugin." src="docs/assets/banner-dark.svg" width="100%">
+  </picture>
+</p>
 
-The TV plugin for [GPT-Home](https://github.com/devXpro/gpt-home): it lets ChatGPT turn your TV on and off, set the
-volume and switch inputs. The hub starts it and speaks MCP to it over stdio; the plugin talks to the TV on the LAN.
+<p align="center">
+  <a href="https://github.com/devXpro/gpt-tv/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/devXpro/gpt-tv/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/devXpro/gpt-tv/releases"><img alt="Release" src="https://img.shields.io/github/v/release/devXpro/gpt-tv?include_prereleases&sort=semver"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/devXpro/gpt-tv"></a>
+</p>
 
-Supported TVs: **LG webOS** over the local SSAP API (`ws://<tv>:3000`). Setup and limits:
-[docs/families/lg-webos.md](docs/families/lg-webos.md).
+The TV plugin for [GPT-Home](https://github.com/devXpro/gpt-home). Say *"turn on the TV"*, *"volume twenty"* or
+*"switch to HDMI 2"* to ChatGPT, and your LG TV does it. The hub starts gpt-tv and speaks MCP to it over stdio; gpt-tv
+talks to the TV on your home network — no LG account, no cloud.
+
+## Supported TVs
+
+| Family | How | Status |
+|---|---|---|
+| **LG webOS** | the local "second screen" API (SSAP) on `ws://<tv>:3000`, Wake-on-LAN for power on | ✅ tested: **LG 49UJ634V-ZD** (2017), webOS 3.9.3, over Wi-Fi |
+| LG webOS on newer firmware (roughly 2020+) | needs `wss://<tv>:3001` | ⏳ not yet |
+
+Other webOS models of the same generation are likely to work; please report yours.
+
+## Set up the TV
+
+Once, on the TV (webOS 3.x menu names; newer firmware moves them a little):
+
+1. **LG Connect Apps** — Settings → Network → *LG Connect Apps* → **On**.
+2. **Mobile TV On** — Settings → General → *Mobile TV On* → *Turn on via Wi-Fi* → **On**. This is what lets the TV be
+   turned on.
+3. **Quick Start+** — Settings → General → *Quick Start+* → **On**. Faster and more reliable wake-ups.
+4. **A fixed IP** — a DHCP reservation for the TV in your router.
+
+Why each one matters, the limits, and what to do when a TV does not wake: [docs/families/lg-webos.md](docs/families/lg-webos.md).
+
+## Install
+
+In the GPT-Home admin (`https://<your domain>/admin`):
+
+1. **Devices → Add devices** → the TV module under *Recommended* → **Install**.
+2. Switch the TV on. Open **TVs** → **Find TVs**.
+3. **Add a TV** with its IP address and a name people will say: *Living room TV*.
+4. Tap the TV → **Pair a TV**, and press **OK** on the remote within two minutes.
+5. **What it does in ChatGPT → Turn TV on → Try without ChatGPT.**
+
+Then republish your ChatGPT Site settings so ChatGPT sees the new tools
+([how](https://github.com/devXpro/gpt-home/blob/main/docs/USING.md#when-tools-change)).
+
+A local build instead of a release:
+
+```sh
+homed plugin add --id tv -- /path/to/gpt-tv serve
+```
 
 ## Tools
 
-| Tool | Who sees it | What it does |
-|---|---|---|
-| `tv_list` | assistant | TVs with their power state (`on`, `off`, `offline`); the hub's device list |
-| `tv_power_on` | assistant | Wake-on-LAN, then waits up to 40 s for the TV |
-| `tv_power_off` | assistant | standby |
-| `tv_set_volume` | assistant | `percent` 0..100 |
-| `tv_set_input` | assistant | `input`: `tv` (live TV) or `hdmi1`..`hdmi4` |
-| `tv_discover` | admin | SSDP search of the LAN |
-| `tv_add` | admin | adds the TV at `host`; reads its model and MAC |
-| `tv_pair` | admin | the TV shows a prompt; press OK on the remote |
-| `tv_remove` | admin | forgets a TV and its pairing |
-| `tv_rename` | admin | new display name |
+The assistant tools are what ChatGPT can call. The admin tools appear only in the admin and the `homed` CLI. Every
+tool has an English title and description for the model, and Russian texts for the admin.
 
-The assistant tools take an optional `tv` (id or name); it can be left out when only one TV is set up.
+| Tool | Title (EN) | Название (RU) | Audience | What it does |
+|---|---|---|---|---|
+| `tv_list` | List TVs | Телевизоры | assistant · inventory | the TVs with their state: `on`, `off` or `offline` |
+| `tv_power_on` | Turn TV on | Включить телевизор | assistant | Wake-on-LAN, then waits up to 40 s until the TV answers |
+| `tv_power_off` | Turn TV off | Выключить телевизор | assistant | standby |
+| `tv_set_volume` | Set TV volume | Громкость | assistant | `percent` 0–100, the TV's own speakers |
+| `tv_set_input` | Switch TV input | Источник | assistant | `input`: `tv` (live TV) or `hdmi1`…`hdmi4` |
+| `tv_discover` | Find TVs | Найти телевизоры | admin | SSDP search of the LAN, up to 10 s, with progress |
+| `tv_add` | Add a TV | Добавить телевизор | admin | adds the TV at `host`; reads its model and MAC address |
+| `tv_pair` | Pair a TV | Подключить телевизор | admin | the TV shows a prompt; press OK on the remote (progress: «Нажмите OK на пульте телевизора») |
+| `tv_remove` | Remove a TV | Удалить телевизор | admin | forgets the TV and its pairing |
+| `tv_rename` | Rename a TV | Переименовать телевизор | admin | a new display name; the id stays |
+
+The assistant tools take an optional `tv` (id or name). With one TV it can be left out, so *"turn on the TV"* just
+works; with several, a wrong or missing name returns the list of TVs to choose from.
+
+Results are one short sentence (*"Living room TV is on."*). Failures say what to do: *"Living room TV did not wake up. Check that Mobile TV On → Turn on via Wi-Fi is enabled in
+the TV settings, or turn it on with the remote."*
 
 ## Commands
 
 ```sh
-gpt-tv serve      # MCP over stdio; what the hub runs (also the default)
+gpt-tv serve      # MCP over stdio: what the hub runs (also the default)
 gpt-tv discover   # print the LG webOS TVs on this network (read-only)
 gpt-tv version
 ```
 
-## Data
+## Data and security
 
-The TVs live in `tvs.json` (mode 0600) in `GPT_HOME_DATA_DIR`, which the hub sets; outside the hub it is `./data`.
-The file holds each TV's pairing key, so treat it as a secret.
+The TVs live in `tvs.json` (mode 0600) in `GPT_HOME_DATA_DIR`, which the hub sets (outside the hub: `./data`). It holds
+each TV's pairing key, so treat it as a secret. webOS 3.x serves SSAP over plain `ws://`, so the key crosses your LAN
+unencrypted: keep the TV on a network only trusted devices join. Details:
+[docs/families/lg-webos.md](docs/families/lg-webos.md#security).
 
 ## Development
 
 ```sh
-make build   # bin/gpt-tv
-make test    # go test -race ./...
-make lint    # golangci-lint v2, see .golangci.yml
+make build       # bin/gpt-tv
+make test        # go test -race ./...
+make lint        # golangci-lint v2, see .golangci.yml
+make test-live   # read-only checks against the real LAN: SSDP search and webOS hello
 ```
 
-`go.mod` has `replace github.com/devXpro/gpt-home => ../gpt-home` so that `pluginkit` comes from a sibling checkout of
-gpt-home. This is for development only and goes away once gpt-home publishes a tagged `pluginkit`. More in
-[docs/TESTING.md](docs/TESTING.md).
+`go.mod` has `replace github.com/devXpro/gpt-home => ../gpt-home`, so `pluginkit` comes from a sibling checkout of
+gpt-home:
+
+```sh
+git clone https://github.com/devXpro/gpt-home.git
+git clone https://github.com/devXpro/gpt-tv.git
+make -C gpt-tv test
+```
+
+This is for development only and goes away once gpt-home publishes a tagged `pluginkit`. Test suites:
+[docs/TESTING.md](docs/TESTING.md). How plugins work, and how to write one:
+[GPT-Home: Writing a plugin](https://github.com/devXpro/gpt-home/blob/main/docs/PLUGINS.md).
 
 ## License
 
-MIT
+[MIT](LICENSE)
