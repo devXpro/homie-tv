@@ -28,6 +28,8 @@ type fakeDevice struct {
 	err     error  // returned by every command
 	pairKey string // what Pair returns
 	pairErr error
+	// beforePair, if set, runs at the start of Pair.
+	beforePair func(context.Context)
 }
 
 func (d *fakeDevice) record(c string) error {
@@ -46,7 +48,10 @@ func (d *fakeDevice) SetInput(_ context.Context, in tv.Input) error {
 	return d.record("input " + string(in))
 }
 
-func (d *fakeDevice) Pair(context.Context) (string, error) {
+func (d *fakeDevice) Pair(ctx context.Context) (string, error) {
+	if d.beforePair != nil {
+		d.beforePair(ctx)
+	}
 	_ = d.record("pair")
 	return d.pairKey, d.pairErr
 }
@@ -70,11 +75,17 @@ type fixture struct {
 	arp     map[string]bool        // hosts that answer ARP
 	found   []discovery.Device     // what Discover and Probe see
 	session *mcp.ClientSession
+	// progress gets the client's progress notifications; beforeDiscover, if set, runs at the start of Discover.
+	progress       chan *mcp.ProgressNotificationParams
+	beforeDiscover func(context.Context)
 }
 
 func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 	t.Helper()
-	f := &fixture{store: store.New(t.TempDir()), devices: map[string]*fakeDevice{}, arp: map[string]bool{}}
+	f := &fixture{
+		store: store.New(t.TempDir()), devices: map[string]*fakeDevice{}, arp: map[string]bool{},
+		progress: make(chan *mcp.ProgressNotificationParams, 10),
+	}
 	for _, x := range tvs {
 		if err := f.store.Add(x); err != nil {
 			t.Fatal(err)
@@ -90,7 +101,12 @@ func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 			}
 			return d, nil
 		},
-		Discover: func(context.Context) ([]discovery.Device, error) { return f.found, nil },
+		Discover: func(ctx context.Context) ([]discovery.Device, error) {
+			if f.beforeDiscover != nil {
+				f.beforeDiscover(ctx)
+			}
+			return f.found, nil
+		},
 		Probe: func(_ context.Context, host string) (discovery.Device, error) {
 			for _, d := range f.found {
 				if d.Host == host {
@@ -108,7 +124,11 @@ func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ss.Close() })
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil).Connect(ctx, cliT, nil)
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, &mcp.ClientOptions{
+		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
+			f.progress <- req.Params
+		},
+	}).Connect(ctx, cliT, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,10 +157,20 @@ type reply struct {
 
 func (f *fixture) call(t *testing.T, name string, args map[string]any) reply {
 	t.Helper()
+	return f.callWith(t, name, args, nil)
+}
+
+// callWith calls a tool with a progress token, as the hub does for the admin, when token is not nil.
+func (f *fixture) callWith(t *testing.T, name string, args map[string]any, token any) reply {
+	t.Helper()
 	if args == nil {
 		args = map[string]any{}
 	}
-	res, err := f.session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: args})
+	params := &mcp.CallToolParams{Name: name, Arguments: args}
+	if token != nil {
+		params.SetProgressToken(token)
+	}
+	res, err := f.session.CallTool(t.Context(), params)
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -226,6 +256,7 @@ func TestToolList(t *testing.T) {
 		if tool.Annotations == nil || tool.Annotations.ReadOnlyHint != w.readOnly {
 			t.Errorf("%s: annotations %+v, want readOnly=%v", tool.Name, tool.Annotations, w.readOnly)
 		}
+		checkRussian(t, tool)
 	}
 	if len(wants) != 0 {
 		t.Errorf("missing tools: %v", wants)
@@ -503,4 +534,80 @@ func TestRemoveAndRename(t *testing.T) {
 	if r := f.call(t, "tv_remove", map[string]any{"tv": "bedroom"}); !r.isError {
 		t.Error("removing twice gave no error")
 	}
+}
+
+// checkRussian checks that a listed tool has a Russian title, description and a label for every input property, and
+// that every tv argument is marked as a TV from the inventory.
+func checkRussian(t *testing.T, tool *mcp.Tool) {
+	t.Helper()
+	i18n, _ := tool.Meta[pluginkit.MetaI18n].(map[string]any)
+	ru, _ := i18n["ru"].(map[string]any)
+	title, _ := ru["title"].(string)
+	desc, _ := ru["description"].(string)
+	if title == "" || desc == "" || !cyrillic(title) || !cyrillic(desc) {
+		t.Errorf("%s: Russian texts %v", tool.Name, ru)
+	}
+	labels, _ := ru["properties"].(map[string]any)
+	schema, _ := tool.InputSchema.(map[string]any)
+	props, _ := schema["properties"].(map[string]any)
+	for name, p := range props {
+		if label, _ := labels[name].(string); !cyrillic(label) {
+			t.Errorf("%s: no Russian label for %q (labels %v)", tool.Name, name, labels)
+		}
+		ref, _ := p.(map[string]any)[pluginkit.SchemaRef].(string)
+		if (name == "tv") != (ref == pluginkit.RefInventory) {
+			t.Errorf("%s: property %q has %s %q", tool.Name, name, pluginkit.SchemaRef, ref)
+		}
+	}
+	for name := range labels {
+		if _, ok := props[name]; !ok {
+			t.Errorf("%s: label for unknown property %q", tool.Name, name)
+		}
+	}
+}
+
+func cyrillic(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool { return r >= 'А' && r <= 'я' })
+}
+
+// TestProgress checks the progress reports of tv_pair and tv_discover. The fakes wait for the report before they
+// finish, so it surely arrives while the call runs.
+func TestProgress(t *testing.T) {
+	waitReport := func(f *fixture, got **mcp.ProgressNotificationParams) func(context.Context) {
+		return func(ctx context.Context) {
+			select {
+			case *got = <-f.progress:
+			case <-ctx.Done():
+			}
+		}
+	}
+	check := func(t *testing.T, p *mcp.ProgressNotificationParams, token, message, ru string) {
+		t.Helper()
+		if p == nil {
+			t.Fatal("no progress report")
+		}
+		i18n, _ := p.Meta[pluginkit.MetaI18n].(map[string]any)
+		if p.ProgressToken != token || p.Progress != 1 || p.Message != message || i18n["ru"] != ru {
+			t.Errorf("report = %+v", p)
+		}
+	}
+
+	t.Run("pair", func(t *testing.T) {
+		f := newFixture(t, bedroom)
+		var got *mcp.ProgressNotificationParams
+		f.devices["bedroom"].beforePair = waitReport(f, &got)
+		if r := f.callWith(t, "tv_pair", map[string]any{"tv": "bedroom"}, "p-1"); r.isError {
+			t.Fatal(r.text)
+		}
+		check(t, got, "p-1", "Press OK on the TV remote", "Нажмите OK на пульте телевизора")
+	})
+	t.Run("discover", func(t *testing.T) {
+		f := newFixture(t)
+		var got *mcp.ProgressNotificationParams
+		f.beforeDiscover = waitReport(f, &got)
+		if r := f.callWith(t, "tv_discover", nil, "d-1"); r.isError {
+			t.Fatal(r.text)
+		}
+		check(t, got, "d-1", "Looking for TVs on the home network", "Ищу телевизоры в домашней сети")
+	})
 }

@@ -81,28 +81,28 @@ func New(env Env, version string) *mcp.Server {
 	h := &handlers{env: env}
 
 	// Assistant tools.
-	mcp.AddTool(s, pluginkit.Inventory(&mcp.Tool{
+	mcp.AddTool(s, ru(pluginkit.Inventory(&mcp.Tool{
 		Name:        "tv_list",
 		Title:       "List TVs",
 		Description: "Lists the TVs at home with their id, name and power state (on, off or offline).",
 		InputSchema: object(nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}), h.list)
-	mcp.AddTool(s, pluginkit.Timeout(&mcp.Tool{
+	}), "Телевизоры", "Все телевизоры дома и включены ли они.", nil), h.list)
+	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
 		Name:        "tv_power_on",
 		Title:       "Turn TV on",
 		Description: "Turns a TV on and waits until it is up, which can take up to 40 seconds.",
 		InputSchema: object(map[string]any{"tv": tvProp}),
 		Annotations: command(),
-	}, time.Minute), h.powerOn)
-	mcp.AddTool(s, &mcp.Tool{
+	}, time.Minute), "Включить телевизор", "Включение может занять до 40 секунд.", tvLabel), h.powerOn)
+	mcp.AddTool(s, ru(&mcp.Tool{
 		Name:        "tv_power_off",
 		Title:       "Turn TV off",
 		Description: "Turns a TV off (standby).",
 		InputSchema: object(map[string]any{"tv": tvProp}),
 		Annotations: command(),
-	}, h.powerOff)
-	mcp.AddTool(s, &mcp.Tool{
+	}, "Выключить телевизор", "Телевизор перейдёт в режим ожидания.", tvLabel), h.powerOff)
+	mcp.AddTool(s, ru(&mcp.Tool{
 		Name:        "tv_set_volume",
 		Title:       "Set TV volume",
 		Description: "Sets the volume of a TV's own speakers, in percent from 0 (silent) to 100 (loudest).",
@@ -113,8 +113,9 @@ func New(env Env, version string) *mcp.Server {
 			},
 		}, "percent"),
 		Annotations: command(),
-	}, h.setVolume)
-	mcp.AddTool(s, &mcp.Tool{
+	}, "Громкость", "Громкость динамиков телевизора, от 0 до 100 %.",
+		map[string]string{"tv": "Телевизор", "percent": "Громкость, %"}), h.setVolume)
+	mcp.AddTool(s, ru(&mcp.Tool{
 		Name:        "tv_set_input",
 		Title:       "Switch TV input",
 		Description: "Switches a TV to live TV (\"tv\") or to an HDMI port (\"hdmi1\" to \"hdmi4\").",
@@ -126,17 +127,19 @@ func New(env Env, version string) *mcp.Server {
 			},
 		}, "input"),
 		Annotations: command(),
-	}, h.setInput)
+	}, "Источник", "Эфирное ТВ или один из входов HDMI.",
+		map[string]string{"tv": "Телевизор", "input": "Источник"}), h.setInput)
 
 	// Admin tools.
-	mcp.AddTool(s, pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
+	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
 		Name:        "tv_discover",
 		Title:       "Find TVs",
 		Description: "Searches the home network for LG webOS TVs that are switched on; takes up to 10 seconds.",
 		InputSchema: object(nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, 15*time.Second)), h.discover)
-	mcp.AddTool(s, pluginkit.Admin(&mcp.Tool{
+	}, 15*time.Second)), "Найти телевизоры", "Ищет включённые телевизоры LG в домашней сети. Это займёт до 10 секунд.",
+		nil), h.discover)
+	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:  "tv_add",
 		Title: "Add a TV",
 		Description: "Adds the LG webOS TV at an IPv4 address and reads its model and MAC address. " +
@@ -150,23 +153,25 @@ func New(env Env, version string) *mcp.Server {
 			},
 		}, "host"),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
-	}), h.add)
-	mcp.AddTool(s, pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
+	}), "Добавить телевизор", "Телевизор LG по его IP-адресу. Он должен быть включён.",
+		map[string]string{"host": "IP-адрес", "name": "Название", "id": "Короткое имя"}), h.add)
+	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
 		Name:  "tv_pair",
 		Title: "Pair a TV",
 		Description: "Pairs with a TV that is on: the TV shows a prompt, and someone must press OK on the TV remote " +
 			"within 2 minutes. Tell the user to do that before calling.",
 		InputSchema: object(map[string]any{"tv": tvRequired}, "tv"),
 		Annotations: command(),
-	}, 3*time.Minute)), h.pair)
-	mcp.AddTool(s, pluginkit.Admin(&mcp.Tool{
+	}, 3*time.Minute)), "Подключить телевизор", "На экране появится запрос — нажмите OK на пульте в течение 2 минут.",
+		tvLabel), h.pair)
+	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:        "tv_remove",
 		Title:       "Remove a TV",
 		Description: "Forgets a TV and its pairing.",
 		InputSchema: object(map[string]any{"tv": tvRequired}, "tv"),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(true), IdempotentHint: true},
-	}), h.remove)
-	mcp.AddTool(s, pluginkit.Admin(&mcp.Tool{
+	}), "Удалить телевизор", "Телевизор пропадёт из списка, подключение забудется.", tvLabel), h.remove)
+	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:        "tv_rename",
 		Title:       "Rename a TV",
 		Description: "Gives a TV a new name; its id stays the same.",
@@ -175,20 +180,30 @@ func New(env Env, version string) *mcp.Server {
 			"name": map[string]any{"type": "string", "minLength": 1, "description": "The new name."},
 		}, "tv", "name"),
 		Annotations: command(),
-	}), h.rename)
+	}), "Переименовать телевизор", "Новое название для телевизора.",
+		map[string]string{"tv": "Телевизор", "name": "Новое название"}), h.rename)
 	return s
+}
+
+// tvLabel is the Russian label of the tv argument.
+var tvLabel = map[string]string{"tv": "Телевизор"}
+
+// ru adds the Russian texts the GPT-Home admin shows; assistants keep the English ones.
+func ru(t *mcp.Tool, title, description string, labels map[string]string) *mcp.Tool {
+	return pluginkit.I18n(t, "ru", pluginkit.Text{Title: title, Description: description, Properties: labels})
 }
 
 const idPattern = `^[a-z][a-z0-9-]{0,31}$`
 
 var idRe = regexp.MustCompile(idPattern)
 
+// The tv argument names a TV from tv_list (the inventory), so the admin shows a TV picker for it.
 var (
-	tvProp = map[string]any{
+	tvProp = pluginkit.InventoryRef(map[string]any{
 		"type":        "string",
 		"description": "The TV's id or name, as tv_list shows it. Leave it out when only one TV is set up.",
-	}
-	tvRequired = map[string]any{"type": "string", "description": "The TV's id or name, as tv_list shows it."}
+	})
+	tvRequired = pluginkit.InventoryRef(map[string]any{"type": "string", "description": "The TV's id or name, as tv_list shows it."})
 )
 
 func object(props map[string]any, required ...string) map[string]any {
@@ -469,7 +484,8 @@ func (h *handlers) setInput(ctx context.Context, _ *mcp.CallToolRequest, in inpu
 	return done(fmt.Sprintf("%s is on %s.", t.Name, label), map[string]any{"tv": t.ID, "input": string(src)})
 }
 
-func (h *handlers) discover(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (result, any, error) {
+func (h *handlers) discover(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (result, any, error) {
+	progress(ctx, req, "Looking for TVs on the home network", "Ищу телевизоры в домашней сети")
 	devs, err := h.env.Discover(ctx)
 	if err != nil {
 		return failed("The network search failed: %v.", err)
@@ -565,7 +581,7 @@ func orDefault(s, def string) string {
 	return s
 }
 
-func (h *handlers) pair(ctx context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
+func (h *handlers) pair(ctx context.Context, req *mcp.CallToolRequest, in targetArg) (result, any, error) {
 	t, r := h.pick(in.TV)
 	if r != nil {
 		return r, nil, nil
@@ -574,6 +590,8 @@ func (h *handlers) pair(ctx context.Context, _ *mcp.CallToolRequest, in targetAr
 	if err != nil {
 		return failed("%s cannot be paired: %v.", t.Name, err)
 	}
+	// The TV shows its prompt as soon as Pair asks; the admin shows this until the result.
+	progress(ctx, req, "Press OK on the TV remote", "Нажмите OK на пульте телевизора")
 	key, err := d.Pair(ctx)
 	switch {
 	case errors.Is(err, tv.ErrUnreachable):
@@ -589,6 +607,12 @@ func (h *handlers) pair(ctx context.Context, _ *mcp.CallToolRequest, in targetAr
 		return failed("%s accepted the pairing, but it could not be saved: %v.", t.Name, err)
 	}
 	return done(fmt.Sprintf("Paired with %s.", t.Name), map[string]any{"tv": info(t)})
+}
+
+// progress tells the admin what a long call is doing, when it asked for progress. A lost report is no reason to fail
+// the call, so its error is ignored.
+func progress(ctx context.Context, req *mcp.CallToolRequest, message, ruMessage string) {
+	_ = pluginkit.Progress(ctx, req, 1, 0, message, map[string]string{"ru": ruMessage})
 }
 
 func (h *handlers) remove(_ context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
