@@ -23,15 +23,17 @@ import (
 const instructions = "Controls the TVs at home: power, volume (0-100 %) and input (live TV or HDMI 1-4). " +
 	"Leave out `tv` when only one TV is set up. Turning a TV on can take up to 40 seconds."
 
-// stateProbe bounds the hello that tv_list sends to each TV.
-const stateProbe = 1500 * time.Millisecond
+// stateProbe bounds the power check that tv_list makes on each TV: a hello, and for a paired TV a registration and
+// the power-state request.
+const stateProbe = 3 * time.Second
 
 // Device is what the tools need from one TV.
 type Device interface {
 	tv.TV
 	tv.Pairer
-	// Hello reports whether the TV answers; it changes nothing on the TV.
-	Hello(ctx context.Context) error
+	// IsOn reports whether the TV is on; false with no error means it answers but is in standby. An error means it
+	// did not answer. It changes nothing on the TV.
+	IsOn(ctx context.Context) (bool, error)
 }
 
 // Env is everything the tools touch. Default fills the real implementations.
@@ -63,14 +65,7 @@ func openTV(t store.TV) (Device, error) {
 	if t.Family != store.FamilyLGWebOS {
 		return nil, fmt.Errorf("TV family %q is not supported", t.Family)
 	}
-	return lgDevice{lgwebos.New(t.Host, t.MAC, t.Key)}, nil
-}
-
-type lgDevice struct{ *lgwebos.TV }
-
-func (d lgDevice) Hello(ctx context.Context) error {
-	_, err := d.TV.Hello(ctx)
-	return err
+	return lgwebos.New(t.Host, t.MAC, t.Key), nil
 }
 
 // New returns the gpt-tv MCP server with every tool registered.
@@ -137,7 +132,7 @@ func New(env Env, version string) *mcp.Server {
 		Description: "Searches the home network for LG webOS TVs that are switched on; takes up to 10 seconds.",
 		InputSchema: object(nil),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
-	}, 15*time.Second)), "Найти телевизоры", "Ищет включённые телевизоры LG в домашней сети. Это займёт до 10 секунд.",
+	}, 30*time.Second)), "Найти телевизоры", "Ищет включённые телевизоры LG в домашней сети. Это займёт до 10 секунд.",
 		nil), h.discover)
 	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:  "tv_add",
@@ -284,7 +279,10 @@ type handlers struct {
 
 type result = *mcp.CallToolResult
 
-func done(text string, data any) (result, any, error) {
+// done is a successful result: text for people, and data, which carries the same text as "message" because the hub's
+// REST façade gives assistant Sites only the structured content.
+func done(text string, data map[string]any) (result, any, error) {
+	data["message"] = text
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: text}}}, data, nil
 }
 
@@ -330,8 +328,8 @@ func subtitle(t store.TV) string {
 	return strings.Join(parts, " · ")
 }
 
-// state is "on" when the TV answers hello, "off" when it does not but its network card
-// still answers ARP (standby), and "offline" otherwise.
+// state is "on" when the TV says it is on, "off" when it answers but is in standby or when only its network card
+// still answers ARP (deeper standby), and "offline" otherwise.
 func (h *handlers) state(ctx context.Context, t store.TV) string {
 	d, err := h.env.Open(t)
 	if err != nil {
@@ -339,13 +337,15 @@ func (h *handlers) state(ctx context.Context, t store.TV) string {
 	}
 	probe, cancel := context.WithTimeout(ctx, stateProbe)
 	defer cancel()
-	if d.Hello(probe) == nil {
+	on, err := d.IsOn(probe)
+	switch {
+	case err == nil && on:
 		return "on"
-	}
-	if h.env.HasARP(ctx, t.Host) {
+	case err == nil, h.env.HasARP(ctx, t.Host): // it answers in standby; or only its network card answers
 		return "off"
+	default:
+		return "offline"
 	}
-	return "offline"
 }
 
 // pick finds the TV a call is about. ref is an id or a name; it may be empty when only

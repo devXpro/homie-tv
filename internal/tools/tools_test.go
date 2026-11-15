@@ -24,7 +24,7 @@ const secretKey = "very-secret-client-key"
 type fakeDevice struct {
 	mu      sync.Mutex
 	calls   []string
-	on      bool
+	power   string // what IsOn finds: "on", "standby" (answers with the screen off), or "" (no answer)
 	err     error  // returned by every command
 	pairKey string // what Pair returns
 	pairErr error
@@ -56,11 +56,14 @@ func (d *fakeDevice) Pair(ctx context.Context) (string, error) {
 	return d.pairKey, d.pairErr
 }
 
-func (d *fakeDevice) Hello(context.Context) error {
-	if d.on {
-		return nil
+func (d *fakeDevice) IsOn(context.Context) (bool, error) {
+	switch d.power {
+	case "on":
+		return true, nil
+	case "standby":
+		return false, nil
 	}
-	return tv.ErrUnreachable
+	return false, tv.ErrUnreachable
 }
 
 func (d *fakeDevice) log() []string {
@@ -190,6 +193,10 @@ func (f *fixture) callWith(t *testing.T, name string, args map[string]any, token
 			t.Fatalf("%s: structured content %s: %v", name, b, err)
 		}
 	}
+	// The hub's REST façade passes on only the structured content, so it must carry the text too.
+	if !r.isError && (r.text == "" || r.data["message"] != r.text) {
+		t.Errorf("%s: structured message %q, want the text %q", name, r.data["message"], r.text)
+	}
 	return r
 }
 
@@ -219,7 +226,7 @@ func TestToolList(t *testing.T) {
 		"tv_power_off":  {},
 		"tv_set_volume": {},
 		"tv_set_input":  {},
-		"tv_discover":   {admin: true, timeout: 15, readOnly: true},
+		"tv_discover":   {admin: true, timeout: 30, readOnly: true},
 		"tv_add":        {admin: true},
 		"tv_pair":       {admin: true, timeout: 180},
 		"tv_remove":     {admin: true},
@@ -274,12 +281,16 @@ func TestCommandsOnTheOnlyTV(t *testing.T) {
 		text string
 		data string
 	}{
-		{"tv_power_on", nil, "on", "Living room TV is on.", `{"state":"on","tv":"tv"}`},
-		{"tv_power_off", nil, "off", "Living room TV is off.", `{"state":"off","tv":"tv"}`},
-		{"tv_set_volume", map[string]any{"percent": 20}, "volume 20", "Living room TV volume is 20%.", `{"tv":"tv","volume":20}`},
-		{"tv_set_volume", map[string]any{"percent": 0}, "volume 0", "Living room TV volume is 0%.", `{"tv":"tv","volume":0}`},
-		{"tv_set_input", map[string]any{"input": "hdmi2"}, "input hdmi2", "Living room TV is on HDMI 2.", `{"input":"hdmi2","tv":"tv"}`},
-		{"tv_set_input", map[string]any{"input": "tv"}, "input tv", "Living room TV is on live TV.", `{"input":"tv","tv":"tv"}`},
+		{"tv_power_on", nil, "on", "Living room TV is on.", `{"message":"Living room TV is on.","state":"on","tv":"tv"}`},
+		{"tv_power_off", nil, "off", "Living room TV is off.", `{"message":"Living room TV is off.","state":"off","tv":"tv"}`},
+		{"tv_set_volume", map[string]any{"percent": 20}, "volume 20", "Living room TV volume is 20%.",
+			`{"message":"Living room TV volume is 20%.","tv":"tv","volume":20}`},
+		{"tv_set_volume", map[string]any{"percent": 0}, "volume 0", "Living room TV volume is 0%.",
+			`{"message":"Living room TV volume is 0%.","tv":"tv","volume":0}`},
+		{"tv_set_input", map[string]any{"input": "hdmi2"}, "input hdmi2", "Living room TV is on HDMI 2.",
+			`{"input":"hdmi2","message":"Living room TV is on HDMI 2.","tv":"tv"}`},
+		{"tv_set_input", map[string]any{"input": "tv"}, "input tv", "Living room TV is on live TV.",
+			`{"input":"tv","message":"Living room TV is on live TV.","tv":"tv"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.tool+" "+tt.call, func(t *testing.T) {
@@ -385,9 +396,11 @@ func TestErrorHints(t *testing.T) {
 
 func TestListStates(t *testing.T) {
 	kitchen := store.TV{ID: "kitchen", Name: "Kitchen", Family: store.FamilyLGWebOS, Host: "192.168.68.68", Key: "k2"}
-	f := newFixture(t, livingRoom, bedroom, kitchen)
-	f.devices["tv"].on = true
-	f.arp[bedroom.Host] = true
+	hall := store.TV{ID: "hall", Name: "Hall", Family: store.FamilyLGWebOS, Host: "192.168.68.69", Key: "k3"}
+	f := newFixture(t, livingRoom, bedroom, kitchen, hall)
+	f.devices["tv"].power = "on"
+	f.arp[bedroom.Host] = true // no answer, but its network card answers ARP
+	f.devices["hall"].power = "standby"
 	r := f.call(t, "tv_list", nil)
 	if r.isError {
 		t.Fatal(r.text)
@@ -399,12 +412,15 @@ func TestListStates(t *testing.T) {
 		{ID: "tv", Name: "Living room TV", Subtitle: "49UJ634V-ZD · 192.168.68.66", State: "on"},
 		{ID: "bedroom", Name: "Bedroom", Subtitle: "43UK6300 · 192.168.68.67 · not paired", State: "off"},
 		{ID: "kitchen", Name: "Kitchen", Subtitle: "192.168.68.68", State: "offline"},
+		{ID: "hall", Name: "Hall", Subtitle: "192.168.68.69", State: "off"},
 	}
 	if !slices.Equal(got.Items, want) {
 		t.Errorf("items = %+v\nwant %+v", got.Items, want)
 	}
-	if !strings.Contains(r.text, "Living room TV (tv) is on.") {
-		t.Errorf("text = %q", r.text)
+	for _, line := range []string{"Living room TV (tv) is on.", "Hall (hall) is off."} {
+		if !strings.Contains(r.text, line) {
+			t.Errorf("text = %q, want %q in it", r.text, line)
+		}
 	}
 }
 
@@ -418,7 +434,9 @@ func TestDiscover(t *testing.T) {
 	if r.isError {
 		t.Fatal(r.text)
 	}
-	want := `{"tvs":[{"added":"tv","host":"192.168.68.66","mac":"20:3d:bd:38:e1:c8","model":"49UJ634V-ZD","name":"[LG] webOS TV UJ634V"},` +
+	want := `{"message":"Found 2 TV(s): [LG] webOS TV UJ634V at 192.168.68.66 (49UJ634V-ZD), already added as tv; ` +
+		`[LG] webOS TV OLED at 192.168.68.70 (OLED55C1).",` +
+		`"tvs":[{"added":"tv","host":"192.168.68.66","mac":"20:3d:bd:38:e1:c8","model":"49UJ634V-ZD","name":"[LG] webOS TV UJ634V"},` +
 		`{"host":"192.168.68.70","mac":"aa:bb:cc:dd:ee:ff","model":"OLED55C1","name":"[LG] webOS TV OLED"}]}`
 	if got, _ := json.Marshal(r.data); string(got) != want {
 		t.Errorf("structured = %s\nwant %s", got, want)

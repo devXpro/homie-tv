@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -24,7 +25,10 @@ const (
 	allST   = "ssdp:all"
 	// defaultWait is how long one search round collects replies; it is above the MX of 2 s.
 	defaultWait = 3 * time.Second
-	descLimit   = 1 << 20
+	// defaultFillWait bounds filling in the TVs found, all at once: the description (3 s client timeout) and the
+	// MAC (about 1 s). With up to two search rounds, Discover takes at most 2×3 + 4 = 10 s.
+	defaultFillWait = 4 * time.Second
+	descLimit       = 1 << 20
 )
 
 // Device is one TV found on the LAN.
@@ -49,40 +53,51 @@ func Probe(ctx context.Context, host string) (Device, error) {
 	return newFinder().probe(ctx, host)
 }
 
-// finder holds the parts tests replace.
+// finder holds the parts tests replace. describe and lookupMAC must return soon after ctx is done.
 type finder struct {
 	target    string        // where multicast searches go
 	unicast   string        // the SSDP port for unicast searches
 	wait      time.Duration // one search round
+	fillWait  time.Duration // filling in all the devices found
+	describe  func(ctx context.Context, location string) (description, error)
 	lookupMAC func(ctx context.Context, ip string) (string, error)
-	client    *http.Client
 }
 
 func newFinder() *finder {
+	client := &http.Client{
+		Timeout: 3 * time.Second,
+		// parseReply keeps LOCATION only on the TV's own IP; a redirect would take describe elsewhere, so a 3xx
+		// comes back as it is and fails as a status other than 200.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return &finder{
-		target:    ssdpAddr,
-		unicast:   "1900",
-		wait:      defaultWait,
+		target:   ssdpAddr,
+		unicast:  "1900",
+		wait:     defaultWait,
+		fillWait: defaultFillWait,
+		describe: func(ctx context.Context, location string) (description, error) {
+			return describe(ctx, client, location)
+		},
 		lookupMAC: LookupMAC,
-		client:    &http.Client{Timeout: 3 * time.Second},
 	}
 }
 
 func (f *finder) discover(ctx context.Context) ([]Device, error) {
-	found, err := f.search(ctx, f.target, WebOSST)
+	found, err := f.find(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
-	if len(found) == 0 {
-		if found, err = f.search(ctx, f.target, allST); err != nil {
-			return nil, err
-		}
+	return f.fill(ctx, found), nil
+}
+
+// find searches the LAN for webOS TVs: first for the webOS service, then, if nothing answered, for every SSDP
+// device. near is the TV the caller looks for, or nil.
+func (f *finder) find(ctx context.Context, near net.IP) ([]Device, error) {
+	found, err := f.search(ctx, f.target, WebOSST, near)
+	if err != nil || len(found) > 0 {
+		return found, err
 	}
-	devices := make([]Device, 0, len(found))
-	for _, d := range found {
-		devices = append(devices, f.complete(ctx, d))
-	}
-	return devices, nil
+	return f.search(ctx, f.target, allST, near)
 }
 
 func (f *finder) probe(ctx context.Context, host string) (Device, error) {
@@ -90,48 +105,67 @@ func (f *finder) probe(ctx context.Context, host string) (Device, error) {
 	if ip == nil {
 		return Device{}, fmt.Errorf("discovery: %q is not an IPv4 address", host)
 	}
-	found, err := f.search(ctx, net.JoinHostPort(ip.String(), f.unicast), WebOSST)
+	found, err := f.search(ctx, net.JoinHostPort(ip.String(), f.unicast), WebOSST, ip)
 	if err != nil {
 		return Device{}, err
 	}
 	if len(found) == 0 {
-		if found, err = f.discover(ctx); err != nil {
+		if found, err = f.find(ctx, ip); err != nil {
 			return Device{}, err
 		}
 	}
 	for _, d := range found {
 		if d.Host == ip.String() {
-			return f.complete(ctx, d), nil
+			return f.fill(ctx, []Device{d})[0], nil
 		}
 	}
 	return Device{}, fmt.Errorf("discovery: no webOS TV answered at %s", ip)
 }
 
-// complete fills the name and model from the UPnP description and the MAC from ARP.
-// Both are best effort: a field stays empty when its source fails.
+// fill completes all the devices at once and returns them in the same order. It waits at most fillWait: a device
+// whose lookups have not finished by then keeps the fields it has.
+func (f *finder) fill(ctx context.Context, found []Device) []Device {
+	ctx, cancel := context.WithTimeout(ctx, f.fillWait)
+	defer cancel()
+	devices := make([]Device, len(found))
+	var wg sync.WaitGroup
+	for i, d := range found {
+		wg.Go(func() { devices[i] = f.complete(ctx, d) })
+	}
+	wg.Wait()
+	return devices
+}
+
+// complete fills the name and model from the UPnP description and the MAC from ARP, both at once, so a slow
+// description does not hold up the MAC. Both are best effort: a field stays empty when its source fails.
 func (f *finder) complete(ctx context.Context, d Device) Device {
+	var wg sync.WaitGroup
 	if d.Name == "" && d.Location != "" {
-		if desc, err := f.describe(ctx, d); err == nil {
-			d.Name = desc.Name
-			d.Model = desc.Model
-		}
+		wg.Go(func() {
+			if desc, err := f.describe(ctx, d.Location); err == nil {
+				d.Name, d.Model = desc.Name, desc.Model
+			}
+		})
 	}
 	if d.MAC == "" {
-		if mac, err := f.lookupMAC(ctx, d.Host); err == nil {
-			d.MAC = mac
-		}
+		wg.Go(func() {
+			if mac, err := f.lookupMAC(ctx, d.Host); err == nil {
+				d.MAC = mac
+			}
+		})
 	}
+	wg.Wait()
 	return d
 }
 
-// search sends M-SEARCH for st to dst and returns the webOS devices that answered
-// within one round, one per IP, in answer order.
-func (f *finder) search(ctx context.Context, dst, st string) ([]Device, error) {
+// search sends M-SEARCH for st to dst and returns the webOS devices that answered within one round, one per IP, in
+// answer order. near, if known, is the TV the caller looks for; a multicast search goes out on its subnet.
+func (f *finder) search(ctx context.Context, dst, st string, near net.IP) ([]Device, error) {
 	raddr, err := net.ResolveUDPAddr("udp4", dst)
 	if err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
 	}
-	conn, err := listen(raddr)
+	conn, err := listen(raddr, near)
 	if err != nil {
 		return nil, fmt.Errorf("discovery: %w", err)
 	}
@@ -219,19 +253,19 @@ type description struct {
 	Model string
 }
 
-// describe fetches the UPnP device description.
-func (f *finder) describe(ctx context.Context, d Device) (description, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.Location, http.NoBody)
+// describe fetches the UPnP device description at location.
+func describe(ctx context.Context, client *http.Client, location string) (description, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, location, http.NoBody)
 	if err != nil {
 		return description{}, err
 	}
-	resp, err := f.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return description{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return description{}, fmt.Errorf("discovery: %s: %s", d.Location, resp.Status)
+		return description{}, fmt.Errorf("discovery: %s: %s", location, resp.Status)
 	}
 	var root struct {
 		Device struct {
@@ -241,7 +275,7 @@ func (f *finder) describe(ctx context.Context, d Device) (description, error) {
 		} `xml:"device"`
 	}
 	if err := xml.NewDecoder(io.LimitReader(resp.Body, descLimit)).Decode(&root); err != nil {
-		return description{}, fmt.Errorf("discovery: %s: %w", d.Location, err)
+		return description{}, fmt.Errorf("discovery: %s: %w", location, err)
 	}
 	model := strings.TrimSpace(root.Device.ModelNumber)
 	if model == "" {
@@ -250,16 +284,17 @@ func (f *finder) describe(ctx context.Context, d Device) (description, error) {
 	return description{Name: strings.TrimSpace(root.Device.FriendlyName), Model: model}, nil
 }
 
-// listen opens the UDP socket for a search. For multicast it binds to the address of the
-// default-route interface and sends the multicast out of that interface, so a VPN or a
-// second network does not swallow the search.
-func listen(raddr *net.UDPAddr) (*net.UDPConn, error) {
+// listen opens the UDP socket for a search. A unicast search goes where the kernel routes it. A multicast search
+// has no route to follow: it binds to the address multicastIP picks and leaves through that interface.
+func listen(raddr *net.UDPAddr, near net.IP) (*net.UDPConn, error) {
 	if !raddr.IP.IsMulticast() {
 		return net.ListenUDP("udp4", nil)
 	}
-	local, err := defaultRouteIP()
-	if err != nil {
-		return nil, err
+	addrs, _ := localAddrs() // without the list, the default route decides alone
+	route, routeErr := defaultRouteIP()
+	local := multicastIP(addrs, route, near)
+	if local == nil {
+		return nil, fmt.Errorf("no LAN interface to search from: %w", routeErr)
 	}
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: local})
 	if err != nil {
@@ -270,6 +305,75 @@ func listen(raddr *net.UDPAddr) (*net.UDPConn, error) {
 		return nil, fmt.Errorf("multicast interface %s: %w", local, err)
 	}
 	return conn, nil
+}
+
+// ifaceAddr is an IPv4 address of a local interface: this host's address and the network's mask, with the
+// interface's flags.
+type ifaceAddr struct {
+	net.IPNet
+	Flags net.Flags
+}
+
+// lan reports whether a search can go out on the interface: it is up and multicast-capable, and it is neither
+// loopback nor a point-to-point link such as a VPN tunnel (utun on macOS).
+func (a ifaceAddr) lan() bool {
+	return a.Flags&net.FlagUp != 0 && a.Flags&net.FlagMulticast != 0 &&
+		a.Flags&(net.FlagLoopback|net.FlagPointToPoint) == 0
+}
+
+// localAddrs lists the IPv4 addresses of this host's interfaces.
+func localAddrs() ([]ifaceAddr, error) {
+	ifs, err := net.Interfaces()
+	if err != nil {
+		return nil, err
+	}
+	var out []ifaceAddr
+	for _, ifc := range ifs {
+		addrs, err := ifc.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.To4() != nil {
+				out = append(out, ifaceAddr{IPNet: net.IPNet{IP: n.IP.To4(), Mask: n.Mask}, Flags: ifc.Flags})
+			}
+		}
+	}
+	return out, nil
+}
+
+// multicastIP picks the local address a multicast search goes out from, or nil if there is none:
+//
+//  1. with near (the TV the caller looks for), the address on the LAN interface whose network holds it;
+//  2. the default-route address, unless that sits on a point-to-point link: a full-tunnel VPN takes the
+//     default route, and a search sent into the tunnel never reaches the LAN;
+//  3. the first private (RFC 1918) address on a LAN interface;
+//  4. the default-route address after all.
+//
+// addrs are this host's addresses (see localAddrs); route is its address on the default route, nil if none.
+func multicastIP(addrs []ifaceAddr, route, near net.IP) net.IP {
+	if near != nil {
+		for _, a := range addrs {
+			if a.lan() && a.Contains(near) {
+				return a.IP
+			}
+		}
+	}
+	tunnel := false
+	for _, a := range addrs {
+		if a.IP.Equal(route) && a.Flags&net.FlagPointToPoint != 0 {
+			tunnel = true
+		}
+	}
+	if route != nil && !tunnel {
+		return route
+	}
+	for _, a := range addrs {
+		if a.lan() && a.IP.IsPrivate() {
+			return a.IP
+		}
+	}
+	return route
 }
 
 // defaultRouteIP returns this host's IPv4 address on the default route. A UDP "dial"

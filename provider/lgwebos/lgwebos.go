@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -23,8 +24,8 @@ import (
 const (
 	ssapPort  = "3000"
 	liveTVApp = "com.webos.app.livetv"
-	// probeTimeout bounds one "is it awake" check: Hello, and each attempt while PowerOn waits.
-	probeTimeout = 3 * time.Second
+	// powerStateURI reports the power state, e.g. "Active" or "Active Standby"; it needs a registered connection.
+	powerStateURI = "com.webos.service.tvpower/power/getPowerState"
 )
 
 var (
@@ -39,7 +40,8 @@ type TV struct {
 	mac  string
 	key  string
 
-	wakeAddr       string // where the WoL packet goes; wol.DefaultAddr if empty
+	wakeTo         func(host string) []string // where the WoL packets for host go
+	probeTimeout   time.Duration              // one "is it awake" check: Hello, IsOn, each attempt while PowerOn waits
 	commandTimeout time.Duration
 	wakeTimeout    time.Duration
 	pairTimeout    time.Duration
@@ -57,6 +59,8 @@ func New(host, mac, key string) *TV {
 		addr:           addr,
 		mac:            mac,
 		key:            key,
+		wakeTo:         wol.Addrs,
+		probeTimeout:   3 * time.Second,
 		commandTimeout: 10 * time.Second,
 		wakeTimeout:    40 * time.Second,
 		pairTimeout:    150 * time.Second,
@@ -75,32 +79,42 @@ type Info struct {
 // Hello checks that the TV is up and returns what it reports about itself. It needs no
 // pairing, changes nothing on the TV and gives up after a few seconds.
 func (t *TV) Hello(ctx context.Context) (Info, error) {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, t.probeTimeout)
 	defer cancel()
 	c, err := dial(ctx, t.addr)
 	if err != nil {
 		return Info{}, err
 	}
 	defer c.close()
-	id, err := c.send(ctx, "hello", "", nil)
-	if err != nil {
-		return Info{}, err
-	}
-	m, err := c.recv(ctx, id)
-	if err != nil {
-		return Info{}, err
-	}
-	if m.Type != "hello" {
-		return Info{}, fmt.Errorf("lgwebos: unexpected %q reply to hello", m.Type)
-	}
-	var info Info
-	if err := json.Unmarshal(m.Payload, &info); err != nil {
-		return Info{}, fmt.Errorf("lgwebos: hello reply: %w", err)
-	}
-	return info, nil
+	return c.hello(ctx)
 }
 
-// PowerOn sends Wake-on-LAN packets until the TV answers on the SSAP port.
+// IsOn reports whether the TV is on. A TV that answers hello is on, unless its power service says otherwise: in
+// "Active Standby" a webOS TV still answers hello, with its screen and sound off. Asking needs a key the TV knows;
+// without one, with a key the TV forgot, or on firmware without the service, the hello answer stands. A forgotten
+// key makes the TV show its pairing prompt; IsOn does not wait for it and hangs up at once. IsOn changes nothing on
+// the TV and gives up after a few seconds; an error means the TV did not answer hello.
+func (t *TV) IsOn(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, t.probeTimeout)
+	defer cancel()
+	c, err := dial(ctx, t.addr)
+	if err != nil {
+		return false, err
+	}
+	defer c.close()
+	if _, err := c.hello(ctx); err != nil {
+		return false, err
+	}
+	switch c.powerState(ctx, t.key) {
+	case "", "Active", "Screen Off": // "Screen Off" still plays sound
+		return true, nil
+	default: // "Active Standby", "Suspend", "Power Off", ...
+		return false, nil
+	}
+}
+
+// PowerOn sends Wake-on-LAN packets until the TV answers on the SSAP port. They go to the
+// limited broadcast and to the directed broadcast of the TV's subnet (see wol.Addrs).
 // The TV must have "Mobile TV On → Turn on via Wi-Fi" enabled.
 func (t *TV) PowerOn(ctx context.Context) error {
 	if t.mac == "" {
@@ -108,10 +122,12 @@ func (t *TV) PowerOn(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, t.wakeTimeout)
 	defer cancel()
+	host, _, _ := net.SplitHostPort(t.addr) // New always joins a port
+	to := t.wakeTo(host)
 	retry := time.NewTicker(t.retryEvery)
 	defer retry.Stop()
 	for {
-		if err := wol.Send(ctx, t.mac, t.wakeAddr); err != nil {
+		if err := wol.Send(ctx, t.mac, to...); err != nil {
 			// The dial can see the deadline pass before ctx reports it.
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 				return t.notAwake(ctx)
@@ -192,7 +208,8 @@ func (t *TV) do(ctx context.Context, uri string, payload any) error {
 	if _, err := c.register(ctx, t.key, false); err != nil {
 		return err
 	}
-	return c.request(ctx, uri, payload)
+	_, err = c.request(ctx, uri, payload)
+	return err
 }
 
 // message is one SSAP frame in either direction.
@@ -216,9 +233,16 @@ type conn struct {
 	next int
 }
 
+// ssapClient makes the WebSocket handshake. It follows no redirect: a 3xx fails the dial instead of taking the
+// client, and then its key, to another host. No Timeout: the caller's ctx bounds the handshake. coder/websocket
+// copies the client for every dial.
+var ssapClient = &http.Client{
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
 func dial(ctx context.Context, addr string) (*conn, error) {
 	// coder/websocket owns the response body: it never needs closing here.
-	ws, _, err := websocket.Dial(ctx, "ws://"+addr, nil) //nolint:bodyclose // see above
+	ws, _, err := websocket.Dial(ctx, "ws://"+addr, &websocket.DialOptions{HTTPClient: ssapClient}) //nolint:bodyclose // see above
 	if err != nil {
 		return nil, fmt.Errorf("lgwebos: connect to %s: %w (%w)", addr, tv.ErrUnreachable, err)
 	}
@@ -257,6 +281,49 @@ func (c *conn) recv(ctx context.Context, id string) (message, error) {
 			return m, nil
 		}
 	}
+}
+
+// hello says hello and returns what the TV reports about itself.
+func (c *conn) hello(ctx context.Context) (Info, error) {
+	id, err := c.send(ctx, "hello", "", nil)
+	if err != nil {
+		return Info{}, err
+	}
+	m, err := c.recv(ctx, id)
+	if err != nil {
+		return Info{}, err
+	}
+	if m.Type != "hello" {
+		return Info{}, fmt.Errorf("lgwebos: unexpected %q reply to hello", m.Type)
+	}
+	var info Info
+	if err := json.Unmarshal(m.Payload, &info); err != nil {
+		return Info{}, fmt.Errorf("lgwebos: hello reply: %w", err)
+	}
+	return info, nil
+}
+
+// powerState registers with key and returns the TV's power state, e.g. "Active" or "Active Standby". It returns ""
+// when the TV cannot say: there is no key, the TV does not know the key (register does not wait for the prompt the
+// TV then shows), or the firmware lacks the service.
+func (c *conn) powerState(ctx context.Context, key string) string {
+	if key == "" {
+		return ""
+	}
+	if _, err := c.register(ctx, key, false); err != nil {
+		return ""
+	}
+	raw, err := c.request(ctx, powerStateURI, nil)
+	if err != nil {
+		return ""
+	}
+	var p struct {
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return ""
+	}
+	return p.State
 }
 
 // register identifies the client by key and returns the key the TV confirmed. When the
@@ -304,27 +371,27 @@ func (c *conn) register(ctx context.Context, key string, prompt bool) (string, e
 	}
 }
 
-// request sends one SSAP request and checks its returnValue.
-func (c *conn) request(ctx context.Context, uri string, payload any) error {
+// request sends one SSAP request, checks its returnValue and returns the reply payload.
+func (c *conn) request(ctx context.Context, uri string, payload any) (json.RawMessage, error) {
 	id, err := c.send(ctx, "request", "ssap://"+uri, payload)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	m, err := c.recv(ctx, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if m.Type == "error" {
-		return fmt.Errorf("lgwebos: %s: %s", uri, m.Error)
+		return nil, fmt.Errorf("lgwebos: %s: %s", uri, m.Error)
 	}
 	var r struct {
 		ReturnValue bool `json:"returnValue"`
 	}
 	if err := json.Unmarshal(m.Payload, &r); err != nil {
-		return fmt.Errorf("lgwebos: %s reply: %w", uri, err)
+		return nil, fmt.Errorf("lgwebos: %s reply: %w", uri, err)
 	}
 	if !r.ReturnValue {
-		return fmt.Errorf("lgwebos: %s failed: %s", uri, m.Payload)
+		return nil, fmt.Errorf("lgwebos: %s failed: %s", uri, m.Payload)
 	}
-	return nil
+	return m.Payload, nil
 }

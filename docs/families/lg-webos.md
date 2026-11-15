@@ -28,19 +28,53 @@ With the TV switched on:
 The pairing prompt lists the permissions of the "LG Remote App" manifest (copied from home-assistant-libs/aiowebostv),
 because that signed manifest is the one older firmware accepts.
 
+`tv_discover` takes up to 10 s: one or two 3 s search rounds, then the name, model and MAC of all the TVs found at
+once, for at most 4 s; a TV whose description or ARP entry is late comes back without those fields. A multicast search
+has no route to follow, so the plugin picks the interface: `tv_add` searches on the interface whose subnet holds the
+TV's address; `tv_discover` uses the default-route interface, unless that is a VPN tunnel (a point-to-point link such
+as `utun` on macOS), and then the first interface with a private (RFC 1918) address.
+
 ## How the commands map
 
 | Tool | SSAP request |
 |---|---|
-| `tv_power_on` | no SSAP: a Wake-on-LAN magic packet to `255.255.255.255:9`, repeated every 2 s until `hello` answers (40 s) |
+| `tv_power_on` | no SSAP: Wake-on-LAN magic packets to `255.255.255.255:9` and to the directed broadcast of the TV's subnet (e.g. `192.168.71.255:9` on a /22), repeated every 2 s until `hello` answers (40 s) |
 | `tv_power_off` | `ssap://system/turnOff` |
 | `tv_set_volume` | `ssap://audio/setVolume` `{"volume": n}` (webOS already uses 0-100) |
 | `tv_set_input` hdmiN | `ssap://tv/switchInput` `{"inputId": "HDMI_N"}` |
 | `tv_set_input` tv | `ssap://system.launcher/launch` `{"id": "com.webos.app.livetv"}` (webOS has no "TV" input) |
-| `tv_list` state | `hello` with a 1.5 s timeout: answers → `on`; no answer but the TV answers ARP → `off`; else `offline` |
+| `tv_list` state | within 3 s: `hello`, then for a paired TV `register` and `ssap://com.webos.service.tvpower/power/getPowerState`; state `Active` or `Screen Off` → `on`, any other (`Active Standby`, `Suspend`, ...) → `off`; no `hello` answer but the TV answers ARP → `off`; else `offline` |
 
-Every command opens its own connection, registers with the stored key and sends one request. A key the TV has
-forgotten makes it show the pairing prompt; the plugin then closes the connection and reports "not paired".
+**Power state.** In "Active Standby" a TV answers `hello` with its screen and sound off, so `hello` alone would call it
+`on`; the power state tells. Only a paired TV can be asked. Without a key, with a key the TV forgot, or on firmware
+without the power service (an error reply or `returnValue: false`), an answer to `hello` still means `on`.
+
+**Wake-on-LAN.** The limited broadcast leaves through one interface only, the default route's; behind a full-tunnel
+VPN that is the tunnel, and the packet never reaches the TV. The directed broadcast follows the route to the TV's
+subnet: the network of the local interface that holds the TV's address. For a TV on another subnet it is the TV's
+address under the mask of the interface that routes to it, which only helps if the router forwards directed
+broadcasts.
+
+## A forgotten key
+
+Every command opens its own connection, registers with the stored key and sends one request; the `tv_list` power
+check registers too. If the TV has forgotten the key (after a factory reset, for example), **every** command makes it
+show the pairing prompt. The plugin does not wait for an answer: it hangs up at once, the command reports "not
+paired", and `tv_list` falls back to `hello`. So a forgotten key can also bring up the prompt when someone only reads
+the TV list.
+
+To fix it, turn the TV on, run `tv_pair` and press **OK** on the remote; the new key replaces the old one. If pairing
+keeps failing, or the TV has a new address, remove it with `tv_remove` and set it up again with `tv_add` and
+`tv_pair`.
+
+## Security
+
+- **The client key travels in clear.** webOS 3.x serves SSAP as plain `ws://` on port 3000; `wss://` on port 3001
+  uses a self-signed certificate and is not used yet. Every connection sends the key in its `register` message, so
+  anyone who can sniff the LAN (Wi-Fi traffic, a mirrored switch port) can capture the key and control the TV with it.
+  Keep the TV on a network that only trusted devices join.
+- **No redirects.** The SSAP handshake and the fetch of the UPnP description follow no HTTP redirect, so neither the
+  key nor the description request goes to any host but the TV's address.
 
 ## Limits
 

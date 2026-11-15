@@ -10,7 +10,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -162,6 +164,36 @@ func TestDiscoverIgnoresForeignLocation(t *testing.T) {
 	}
 }
 
+// TestDescribeDoesNotFollowRedirects: parseReply checks that LOCATION is on the TV's own IP, so a redirect from
+// there must not lead describe to another server.
+func TestDescribeDoesNotFollowRedirects(t *testing.T) {
+	for _, code := range []int{http.StatusFound, http.StatusPermanentRedirect} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			var hits atomic.Int32
+			elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				_, _ = w.Write([]byte(descXML))
+			}))
+			t.Cleanup(elsewhere.Close)
+			redirect := httptest.NewServer(http.RedirectHandler(elsewhere.URL+"/desc.xml", code))
+			t.Cleanup(redirect.Close)
+			ssdp := newFakeSSDP(t, map[string][]string{
+				WebOSST: {reply(WebOSST, "WebOS/1.5", redirect.URL+"/desc.xml")},
+			})
+			got, err := testFinder(ssdp.addr).discover(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Name != "" || got[0].Model != "" || got[0].MAC == "" {
+				t.Errorf("discover() = %+v; want the TV without its description", got)
+			}
+			if n := hits.Load(); n != 0 {
+				t.Errorf("describe followed the redirect: the other server got %d requests", n)
+			}
+		})
+	}
+}
+
 func TestProbe(t *testing.T) {
 	loc := descServer(t)
 	ssdp := newFakeSSDP(t, map[string][]string{
@@ -194,8 +226,134 @@ func TestSearchStopsWithContext(t *testing.T) {
 	f.wait = time.Hour
 	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := f.search(ctx, ssdp.addr, WebOSST); err != nil {
+	if _, err := f.search(ctx, ssdp.addr, WebOSST, nil); err != nil {
 		t.Errorf("search() = %v; a deadline ends the round without an error", err)
+	}
+}
+
+// hangUntilDone stands for a lookup that never finishes on its own: it returns only when ctx is done.
+func hangUntilDone(ctx context.Context) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// TestFillConcurrentAndBounded: lookups that hang hold up neither the other devices nor the other lookup of the
+// same device, and fill returns once fillWait is over, with every device in the order found.
+func TestFillConcurrentAndBounded(t *testing.T) {
+	f := testFinder("127.0.0.1:1")
+	f.fillWait = 100 * time.Millisecond
+	hangDesc := map[string]bool{"http://192.0.2.1/d.xml": true, "http://192.0.2.4/d.xml": true}
+	hangMAC := map[string]bool{"192.0.2.3": true, "192.0.2.4": true}
+	// The quick lookups fail once ctx is done, as real ones do, so a lookup started after the deadline gets nothing.
+	f.describe = func(ctx context.Context, location string) (description, error) {
+		if hangDesc[location] {
+			return description{}, hangUntilDone(ctx)
+		}
+		if err := ctx.Err(); err != nil {
+			return description{}, err
+		}
+		return description{Name: "TV " + location, Model: "M"}, nil
+	}
+	f.lookupMAC = func(ctx context.Context, ip string) (string, error) {
+		if hangMAC[ip] {
+			return "", hangUntilDone(ctx)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		return "mac " + ip, nil
+	}
+	var found []Device
+	for i := range 4 {
+		host := fmt.Sprintf("192.0.2.%d", i+1)
+		found = append(found, Device{Host: host, Location: "http://" + host + "/d.xml"})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a safety net if fill ignored fillWait
+	defer cancel()
+	start := time.Now()
+	got := f.fill(ctx, found)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("fill took %v, want about fillWait (%v)", elapsed, f.fillWait)
+	}
+	want := []Device{
+		{Host: "192.0.2.1", Location: "http://192.0.2.1/d.xml", MAC: "mac 192.0.2.1"},
+		{Host: "192.0.2.2", Location: "http://192.0.2.2/d.xml", Name: "TV http://192.0.2.2/d.xml", Model: "M", MAC: "mac 192.0.2.2"},
+		{Host: "192.0.2.3", Location: "http://192.0.2.3/d.xml", Name: "TV http://192.0.2.3/d.xml", Model: "M"},
+		{Host: "192.0.2.4", Location: "http://192.0.2.4/d.xml"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("fill() = %+v\nwant %+v", got, want)
+	}
+}
+
+// TestDiscoverDoesNotWaitForHangingLookups: discover gives up on the lookups after fillWait and still returns the TV.
+func TestDiscoverDoesNotWaitForHangingLookups(t *testing.T) {
+	ssdp := newFakeSSDP(t, map[string][]string{
+		WebOSST: {reply(WebOSST, "WebOS/1.5", "http://127.0.0.1:1/desc.xml")},
+	})
+	f := testFinder(ssdp.addr)
+	f.fillWait = 100 * time.Millisecond
+	f.describe = func(ctx context.Context, _ string) (description, error) { return description{}, hangUntilDone(ctx) }
+	f.lookupMAC = func(ctx context.Context, _ string) (string, error) { return "", hangUntilDone(ctx) }
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second) // a safety net if fill ignored fillWait
+	defer cancel()
+	start := time.Now()
+	got, err := f.discover(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if elapsed, bound := time.Since(start), f.wait+f.fillWait+2*time.Second; elapsed > bound {
+		t.Errorf("discover took %v, want under %v", elapsed, bound)
+	}
+	if len(got) != 1 || got[0].Host != "127.0.0.1" || got[0].Name != "" || got[0].MAC != "" {
+		t.Errorf("discover() = %+v; want the TV as the search saw it", got)
+	}
+}
+
+func TestMulticastIP(t *testing.T) {
+	const (
+		lanFlags = net.FlagUp | net.FlagBroadcast | net.FlagMulticast | net.FlagRunning
+		tunFlags = net.FlagUp | net.FlagPointToPoint | net.FlagMulticast | net.FlagRunning // utun on macOS
+	)
+	addr := func(cidr string, flags net.Flags) ifaceAddr {
+		ip, n, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ifaceAddr{IPNet: net.IPNet{IP: ip.To4(), Mask: n.Mask}, Flags: flags}
+	}
+	var (
+		lo     = addr("127.0.0.1/8", net.FlagUp|net.FlagLoopback|net.FlagMulticast|net.FlagRunning)
+		wifi   = addr("192.168.68.10/22", lanFlags)
+		eth    = addr("10.0.0.5/24", lanFlags)
+		vpn    = addr("10.8.0.2/32", tunFlags)
+		down   = addr("192.168.1.5/24", net.FlagBroadcast|net.FlagMulticast)
+		public = addr("203.0.113.7/24", lanFlags)
+	)
+	tests := []struct {
+		name        string
+		addrs       []ifaceAddr
+		route, near string
+		want        string // "" for none
+	}{
+		{"default route on the LAN", []ifaceAddr{lo, wifi}, "192.168.68.10", "", "192.168.68.10"},
+		{"a VPN holds the default route: the private LAN wins", []ifaceAddr{lo, vpn, wifi}, "10.8.0.2", "", "192.168.68.10"},
+		{"the TV's subnet wins over the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "192.168.68.66", "192.168.68.10"},
+		{"the TV's subnet wins over a VPN", []ifaceAddr{lo, vpn, eth, wifi}, "10.8.0.2", "192.168.68.66", "192.168.68.10"},
+		{"a TV on no local subnet: the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "172.16.5.5", "10.0.0.5"},
+		{"no default route: a private LAN address", []ifaceAddr{lo, down, wifi}, "", "", "192.168.68.10"},
+		{"a VPN and no LAN: the tunnel after all", []ifaceAddr{lo, vpn}, "10.8.0.2", "", "10.8.0.2"},
+		{"no interface list: the default route", nil, "192.168.68.10", "", "192.168.68.10"},
+		{"loopback, down and public interfaces are not a private LAN", []ifaceAddr{lo, down, public}, "", "", ""},
+		{"a TV on a down interface's subnet", []ifaceAddr{lo, down, eth}, "", "192.168.1.66", "10.0.0.5"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := multicastIP(tt.addrs, net.ParseIP(tt.route).To4(), net.ParseIP(tt.near).To4())
+			if (got == nil) != (tt.want == "") || (got != nil && got.String() != tt.want) {
+				t.Errorf("multicastIP() = %v, want %q", got, tt.want)
+			}
+		})
 	}
 }
 

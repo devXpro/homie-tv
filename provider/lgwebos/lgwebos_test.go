@@ -25,25 +25,30 @@ const testMAC = "20:3d:bd:38:e1:c8"
 // fakeTV is a fake SSAP server. It answers hello, register and request frames the way a
 // webOS 3.x TV does.
 type fakeTV struct {
-	knownKey  string // a client key the TV accepts without a prompt
-	pairKey   string // the key the TV issues when the prompt is accepted
-	promptErr string // if set, the prompt is declined with this error instead
-	failURI   string // requests to this ssap:// URI get an error reply
-	asleep    atomic.Bool
+	knownKey   string // a client key the TV accepts without a prompt
+	pairKey    string // the key the TV issues when the prompt is accepted
+	promptErr  string // if set, the prompt is declined with this error instead
+	holdPrompt bool   // if set, the prompt stays up: nobody accepts or declines it
+	failURI    string // requests to this ssap:// URI get an error reply
+	power      string // the getPowerState reply payload; empty: the firmware has no such service
+	asleep     atomic.Bool
 
-	requests chan message // every request frame, in order
-	prompts  atomic.Int32 // how many times the pairing prompt was shown
+	hits     atomic.Int32  // HTTP requests, WebSocket handshakes included
+	requests chan message  // every request frame, in order
+	prompts  atomic.Int32  // how many times the pairing prompt was shown
+	hangups  chan struct{} // one per WebSocket connection the client closed
 }
 
 func newFakeTV(t *testing.T) (*fakeTV, string) {
 	t.Helper()
-	f := &fakeTV{knownKey: "good-key", pairKey: "new-key", requests: make(chan message, 16)}
+	f := &fakeTV{knownKey: "good-key", pairKey: "new-key", requests: make(chan message, 16), hangups: make(chan struct{}, 16)}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	return f, strings.TrimPrefix(srv.URL, "http://")
 }
 
 func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
+	f.hits.Add(1)
 	if f.asleep.Load() {
 		http.Error(w, "asleep", http.StatusServiceUnavailable)
 		return
@@ -53,6 +58,12 @@ func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = ws.CloseNow() }()
+	defer func() {
+		select {
+		case f.hangups <- struct{}{}:
+		default:
+		}
+	}()
 	ctx := r.Context()
 	for {
 		var m message
@@ -85,14 +96,23 @@ func (f *fakeTV) reply(m message) []message {
 		}
 		f.prompts.Add(1)
 		prompt := message{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"pairingType":"PROMPT","returnValue":true}`)}
-		if f.promptErr != "" {
+		switch {
+		case f.holdPrompt:
+			return []message{prompt}
+		case f.promptErr != "":
 			return []message{prompt, {Type: "error", ID: m.ID, Error: f.promptErr}}
 		}
 		return []message{prompt, {Type: "registered", ID: m.ID, Payload: json.RawMessage(`{"client-key":"` + f.pairKey + `"}`)}}
 	case "request":
 		f.requests <- m
-		if m.URI == "ssap://"+f.failURI {
+		switch m.URI {
+		case "ssap://" + f.failURI:
 			return []message{{Type: "error", ID: m.ID, Error: "401 insufficient permissions", Payload: json.RawMessage(`{}`)}}
+		case "ssap://" + powerStateURI:
+			if f.power == "" {
+				return []message{{Type: "error", ID: m.ID, Error: "404 no such service or method", Payload: json.RawMessage(`{}`)}}
+			}
+			return []message{{Type: "response", ID: m.ID, Payload: json.RawMessage(f.power)}}
 		}
 		return []message{{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"returnValue":true}`)}}
 	}
@@ -252,8 +272,107 @@ func TestUnreachable(t *testing.T) {
 	if _, err := d.Hello(t.Context()); !errors.Is(err, tv.ErrUnreachable) {
 		t.Errorf("Hello() = %v, want ErrUnreachable", err)
 	}
+	if _, err := d.IsOn(t.Context()); !errors.Is(err, tv.ErrUnreachable) {
+		t.Errorf("IsOn() = %v, want ErrUnreachable", err)
+	}
 	if err := d.PowerOff(t.Context()); !errors.Is(err, tv.ErrUnreachable) {
 		t.Errorf("PowerOff() = %v, want ErrUnreachable", err)
+	}
+}
+
+func TestIsOn(t *testing.T) {
+	tests := []struct {
+		name    string
+		key     string
+		power   string // the getPowerState reply; "" for a firmware without it
+		failURI string
+		want    bool
+		asked   bool  // whether getPowerState was requested
+		prompts int32 // pairing prompts shown
+	}{
+		{"paired, active", "good-key", `{"returnValue":true,"state":"Active"}`, "", true, true, 0},
+		{"paired, screen off", "good-key", `{"returnValue":true,"state":"Screen Off"}`, "", true, true, 0},
+		{"paired, active standby", "good-key", `{"returnValue":true,"state":"Active Standby","processing":"Screen Saver Ready"}`, "", false, true, 0},
+		{"paired, suspend", "good-key", `{"returnValue":true,"state":"Suspend"}`, "", false, true, 0},
+		{"not paired: hello decides", "", `{"returnValue":true,"state":"Active Standby"}`, "", true, false, 0},
+		{"stale key: hello decides", "forgotten-key", `{"returnValue":true,"state":"Active Standby"}`, "", true, false, 1},
+		{"no power service: hello decides", "good-key", "", "", true, true, 0},
+		{"error reply: hello decides", "good-key", `{"returnValue":true,"state":"Active Standby"}`, powerStateURI, true, true, 0},
+		{"returnValue false: hello decides", "good-key", `{"returnValue":false,"errorText":"unsupported"}`, "", true, true, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, addr := newFakeTV(t)
+			f.power, f.failURI = tt.power, tt.failURI
+			got, err := testTV(addr, tt.key).IsOn(t.Context())
+			if err != nil || got != tt.want {
+				t.Errorf("IsOn() = %v, %v; want %v", got, err, tt.want)
+			}
+			if asked := len(f.requests) > 0; asked != tt.asked {
+				t.Errorf("getPowerState asked: %v, want %v", asked, tt.asked)
+			}
+			if len(f.requests) > 0 {
+				if m := <-f.requests; m.URI != "ssap://"+powerStateURI {
+					t.Errorf("request %s, want ssap://%s", m.URI, powerStateURI)
+				}
+			}
+			if n := f.prompts.Load(); n != tt.prompts {
+				t.Errorf("prompt shown %d times, want %d", n, tt.prompts)
+			}
+		})
+	}
+}
+
+// TestIsOnHangsUpOnThePrompt: with a key the TV forgot, the TV shows its pairing prompt. IsOn must not wait for
+// anyone to answer it: it hangs up at once, long before its own deadline.
+func TestIsOnHangsUpOnThePrompt(t *testing.T) {
+	f, addr := newFakeTV(t)
+	f.holdPrompt = true
+	d := testTV(addr, "forgotten-key")
+	d.probeTimeout = time.Hour // only hanging up at once can end the connection in time
+	done := make(chan bool, 1)
+	go func() {
+		on, _ := d.IsOn(t.Context())
+		done <- on
+	}()
+	select {
+	case <-f.hangups:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the connection stayed open while the TV showed its pairing prompt")
+	}
+	if on := <-done; !on {
+		t.Error("IsOn() = false; the TV answered hello, so it is on")
+	}
+	if n := f.prompts.Load(); n != 1 {
+		t.Errorf("prompt shown %d times, want 1", n)
+	}
+}
+
+// TestNoRedirects: an address that answers the WebSocket handshake with a redirect must not lead the client, and so
+// its key, to another server.
+func TestNoRedirects(t *testing.T) {
+	tests := []struct {
+		name string
+		run  func(context.Context, *TV) error
+	}{
+		{"hello", func(ctx context.Context, d *TV) error { _, err := d.Hello(ctx); return err }},
+		{"is on", func(ctx context.Context, d *TV) error { _, err := d.IsOn(ctx); return err }},
+		{"command", func(ctx context.Context, d *TV) error { return d.PowerOff(ctx) }},
+		{"pair", func(ctx context.Context, d *TV) error { _, err := d.Pair(ctx); return err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target, targetAddr := newFakeTV(t)
+			redirect := httptest.NewServer(http.RedirectHandler("http://"+targetAddr+"/", http.StatusFound))
+			t.Cleanup(redirect.Close)
+			err := tt.run(t.Context(), testTV(strings.TrimPrefix(redirect.URL, "http://"), "good-key"))
+			if !errors.Is(err, tv.ErrUnreachable) {
+				t.Errorf("err = %v, want ErrUnreachable", err)
+			}
+			if n := target.hits.Load(); n != 0 {
+				t.Errorf("the redirect was followed: the other server got %d requests", n)
+			}
+		})
 	}
 }
 
@@ -289,9 +408,18 @@ func TestPowerOnWakes(t *testing.T) {
 	f, addr := newFakeTV(t)
 	f.asleep.Store(true)
 	d := testTV(addr, "")
-	d.wakeAddr = wolListener(t, func() { f.asleep.Store(false) })
+	listener := wolListener(t, func() { f.asleep.Store(false) })
+	var hosts []string
+	d.wakeTo = func(host string) []string {
+		hosts = append(hosts, host)
+		return []string{listener}
+	}
 	if err := d.PowerOn(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	// The packets' targets (the directed broadcast of its subnet) are worked out from the TV's host, once per call.
+	if host, _, _ := net.SplitHostPort(addr); len(hosts) != 1 || hosts[0] != host {
+		t.Errorf("wake targets asked for %v, want [%s]", hosts, host)
 	}
 }
 
@@ -300,12 +428,13 @@ func TestPowerOnTimeout(t *testing.T) {
 	f.asleep.Store(true)
 	packets := make(chan struct{}, 1000)
 	d := testTV(addr, "")
-	d.wakeAddr = wolListener(t, func() {
+	listener := wolListener(t, func() {
 		select {
 		case packets <- struct{}{}:
 		default:
 		}
 	})
+	d.wakeTo = func(string) []string { return []string{listener} }
 	d.wakeTimeout = 300 * time.Millisecond
 	err := d.PowerOn(t.Context())
 	if !errors.Is(err, tv.ErrUnreachable) {
