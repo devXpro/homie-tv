@@ -1,0 +1,32 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Known vulnerabilities reachable from our code, in the standard library of the go.mod toolchain and in every module.
+  vuln:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: gpt-tv
+      # go.mod replaces github.com/devXpro/gpt-home with ../gpt-home until gpt-home publishes a tag.
+      - uses: actions/checkout@v4
+        with:
+          repository: devXpro/gpt-home
+          path: gpt-home
+      # setup-go v6 installs the go.mod toolchain directive (a patched go1.26.x), not the bare go line.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: gpt-tv/go.mod
+          cache-dependency-path: gpt-tv/go.sum
+      - run: go version
+        working-directory: gpt-tv
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+        working-directory: gpt-tv

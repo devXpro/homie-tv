@@ -2,6 +2,8 @@ module github.com/devXpro/gpt-tv
 
 go 1.26.0
 
+toolchain go1.26.11
+
 // Development only: pluginkit comes from a sibling gpt-home checkout until gpt-home publishes a tag.
 replace github.com/devXpro/gpt-home => ../gpt-home
 
