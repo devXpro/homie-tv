@@ -1,0 +1,38 @@
+name: release
+
+# A `v*` tag publishes the GitHub release: archives for darwin/linux, checksums.txt and gpt-home-plugin.json.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write # create the release and upload the assets with the workflow's GITHUB_TOKEN
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      # Full history and tags: GoReleaser derives the version from the tag and builds the changelog from commits.
+      - uses: actions/checkout@v4
+        with:
+          path: gpt-tv
+          fetch-depth: 0
+      # go.mod has `replace github.com/devXpro/gpt-home => ../gpt-home` (pluginkit), so gpt-home is checked out as a
+      # sibling. Set the repository variable GPT_HOME_REF to a gpt-home tag to pin it; the default is main.
+      - uses: actions/checkout@v4
+        with:
+          repository: devXpro/gpt-home
+          ref: ${{ vars.GPT_HOME_REF || 'main' }}
+          path: gpt-home
+      # setup-go v6 installs the go.mod toolchain directive (a patched go1.26.x), not the bare go line.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: gpt-tv/go.mod
+          cache-dependency-path: gpt-tv/go.sum
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: "~> v2.20"
+          args: release --clean
+          workdir: gpt-tv
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
