@@ -7,7 +7,7 @@ make test   # go test -race ./...
 make lint   # golangci-lint run ./...  (golangci-lint v2.12.2 built with go1.26)
 ```
 
-`go.mod` replaces `github.com/devXpro/gpt-home` with `../gpt-home`, so a gpt-home checkout must sit next to this repo.
+`go.mod` replaces `github.com/devXpro/homie` with `../homie`, so a homie checkout must sit next to this repo.
 
 What the suites cover (no network beyond loopback, no TV):
 
@@ -33,7 +33,7 @@ What the suites cover (no network beyond loopback, no TV):
   inventory role, timeouts) and annotations, every tool with fake TVs, picking a TV by id or name, error hints, the
   `tv_list` states (on, standby, ARP only, offline), that every successful result repeats its text as the structured
   `message`, and that no result ever carries the pairing key.
-- `cmd/gpt-tv` — builds the binary and talks MCP to `gpt-tv serve` over stdio, as the hub does.
+- `cmd/homie-tv` — builds the binary and talks MCP to `homie-tv serve` over stdio, as the hub does.
 
 ## Live tests (LAN, read-only)
 
@@ -42,11 +42,11 @@ make test-live   # go test -tags integration -count=1 -v -run Live ./...
 ```
 
 They only search (SSDP), read the UPnP description and the ARP table, and say `hello` on port 3000: no pairing, no
-commands. A TV that is switched off is skipped, not failed. `GPT_TV_HOST` picks the TV for the hello test (default
+commands. A TV that is switched off is skipped, not failed. `HOMIE_TV_HOST` picks the TV for the hello test (default
 `192.168.68.66`). On macOS the terminal or app running them needs Local Network permission.
 
 By hand:
 
 ```sh
-make build && bin/gpt-tv discover
+make build && bin/homie-tv discover
 ```

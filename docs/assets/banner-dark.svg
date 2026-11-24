@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="320" viewBox="0 0 1280 320" role="img" aria-labelledby="title desc">
-  <title id="title">gpt-tv</title>
-  <desc id="desc">gpt-tv: your LG webOS TV, by voice. A GPT-Home plugin.</desc>
+  <title id="title">homie-tv</title>
+  <desc id="desc">homie-tv: your LG webOS TV, by voice. A Homie plugin.</desc>
   <defs>
     <radialGradient id="glowIndigo" cx="0.1" cy="0" r="0.8">
       <stop offset="0" stop-color="#5E5CE6" stop-opacity="0.45"/>
@@ -56,8 +56,8 @@
     </g>
   </g>
 
-  <text x="220" y="140" font-size="72" font-weight="700" letter-spacing="-2" fill="#FFFFFF">gpt-tv</text>
-  <text x="222" y="182" font-size="24" font-weight="500" fill="#EBEBF5" fill-opacity="0.62">Your LG TV, by voice. A GPT-Home plugin.</text>
+  <text x="220" y="140" font-size="72" font-weight="700" letter-spacing="-2" fill="#FFFFFF">homie-tv</text>
+  <text x="222" y="182" font-size="24" font-weight="500" fill="#EBEBF5" fill-opacity="0.62">Your LG TV, by voice. A Homie plugin.</text>
 
   <g font-size="15" font-weight="600" fill="#EBEBF5" fill-opacity="0.86">
     <g transform="translate(80 222)">

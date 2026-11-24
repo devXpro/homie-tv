@@ -1,4 +1,4 @@
-// Package tools is the MCP face of gpt-tv: the tv_* tools the hub exposes to assistants
+// Package tools is the MCP face of homie-tv: the tv_* tools the hub exposes to assistants
 // and to the admin.
 package tools
 
@@ -11,13 +11,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/devXpro/gpt-home/pluginkit"
+	"github.com/devXpro/homie/pluginkit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/devXpro/gpt-tv/internal/discovery"
-	"github.com/devXpro/gpt-tv/internal/store"
-	"github.com/devXpro/gpt-tv/provider/lgwebos"
-	"github.com/devXpro/gpt-tv/tv"
+	"github.com/devXpro/homie-tv/internal/discovery"
+	"github.com/devXpro/homie-tv/internal/store"
+	"github.com/devXpro/homie-tv/provider/lgwebos"
+	"github.com/devXpro/homie-tv/tv"
 )
 
 const instructions = "Controls the TVs at home: power, volume (0-100 %) and input (live TV or HDMI 1-4). " +
@@ -68,10 +68,10 @@ func openTV(t store.TV) (Device, error) {
 	return lgwebos.New(t.Host, t.MAC, t.Key), nil
 }
 
-// New returns the gpt-tv MCP server with every tool registered.
+// New returns the homie-tv MCP server with every tool registered.
 func New(env Env, version string) *mcp.Server {
 	s := pluginkit.New(pluginkit.Plugin{
-		ID: "tv", Name: "gpt-tv", Title: "TV", Version: version, Instructions: instructions,
+		ID: "tv", Name: "homie-tv", Title: "TV", Version: version, Instructions: instructions,
 	})
 	h := &handlers{env: env}
 
@@ -183,7 +183,7 @@ func New(env Env, version string) *mcp.Server {
 // tvLabel is the Russian label of the tv argument.
 var tvLabel = map[string]string{"tv": "Телевизор"}
 
-// ru adds the Russian texts the GPT-Home admin shows; assistants keep the English ones.
+// ru adds the Russian texts the Homie admin shows; assistants keep the English ones.
 func ru(t *mcp.Tool, title, description string, labels map[string]string) *mcp.Tool {
 	return pluginkit.I18n(t, "ru", pluginkit.Text{Title: title, Description: description, Properties: labels})
 }
@@ -307,7 +307,7 @@ func (h *handlers) list(ctx context.Context, _ *mcp.CallToolRequest, _ noArgs) (
 	}
 	wg.Wait()
 	if len(items) == 0 {
-		return done("No TV is set up yet. Add one in the GPT-Home admin.", map[string]any{"items": items})
+		return done("No TV is set up yet. Add one in the Homie admin.", map[string]any{"items": items})
 	}
 	lines := make([]string, len(items))
 	for i, it := range items {
@@ -357,7 +357,7 @@ func (h *handlers) pick(ref string) (store.TV, result) {
 		return store.TV{}, r
 	}
 	if len(tvs) == 0 {
-		r, _, _ := failed("No TV is set up yet. Add one in the GPT-Home admin.")
+		r, _, _ := failed("No TV is set up yet. Add one in the Homie admin.")
 		return store.TV{}, r
 	}
 	ref = strings.TrimSpace(ref)
@@ -422,7 +422,7 @@ func explain(t store.TV, err error) result {
 	var r result
 	switch {
 	case errors.Is(err, tv.ErrNotPaired):
-		r, _, _ = failed("%s is not paired with GPT-Home yet. Pair it in the GPT-Home admin, then try again.", t.Name)
+		r, _, _ = failed("%s is not paired with Homie yet. Pair it in the Homie admin, then try again.", t.Name)
 	case errors.Is(err, tv.ErrUnreachable):
 		r, _, _ = failed("%s is off or not on the network. Turn it on first, then try again.", t.Name)
 	default:

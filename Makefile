@@ -11,4 +11,4 @@ test-live:
 	go test -tags integration -count=1 -v -run Live ./...
 
 build:
-	go build -o bin/gpt-tv ./cmd/gpt-tv
+	go build -o bin/homie-tv ./cmd/homie-tv

@@ -217,7 +217,7 @@ func mSearch(host, st string, multicast bool) []byte {
 		b.WriteString("MX: 2\r\n")
 	}
 	b.WriteString("ST: " + st + "\r\n")
-	b.WriteString("USER-AGENT: gpt-tv UPnP/1.1\r\n\r\n")
+	b.WriteString("USER-AGENT: homie-tv UPnP/1.1\r\n\r\n")
 	return []byte(b.String())
 }
 

@@ -2,8 +2,8 @@
   "id": "tv",
   "title": "TV",
   "description": "Turn LG webOS TVs on and off, set the volume and switch inputs from ChatGPT.",
-  "binary": "gpt-tv",
+  "binary": "homie-tv",
   "args": ["serve"],
   "minHubVersion": "0.1.0",
-  "homepage": "https://github.com/devXpro/gpt-tv"
+  "homepage": "https://github.com/devXpro/homie-tv"
 }

@@ -10,12 +10,12 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/devXpro/gpt-home/pluginkit"
+	"github.com/devXpro/homie/pluginkit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/devXpro/gpt-tv/internal/discovery"
-	"github.com/devXpro/gpt-tv/internal/store"
-	"github.com/devXpro/gpt-tv/tv"
+	"github.com/devXpro/homie-tv/internal/discovery"
+	"github.com/devXpro/homie-tv/internal/store"
+	"github.com/devXpro/homie-tv/tv"
 )
 
 const secretKey = "very-secret-client-key"
@@ -203,7 +203,7 @@ func (f *fixture) callWith(t *testing.T, name string, args map[string]any, token
 func TestToolList(t *testing.T) {
 	f := newFixture(t)
 	init := f.session.InitializeResult()
-	if s := init.ServerInfo; s.Name != "gpt-tv" || s.Title != "TV" || s.Version != "1.2.3" {
+	if s := init.ServerInfo; s.Name != "homie-tv" || s.Title != "TV" || s.Version != "1.2.3" {
 		t.Errorf("serverInfo = %+v", s)
 	}
 	if init.Instructions == "" {

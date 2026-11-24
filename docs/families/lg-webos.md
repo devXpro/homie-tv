@@ -1,6 +1,6 @@
 # LG webOS TVs
 
-gpt-tv controls LG webOS TVs through their local "second screen" API (SSAP): a WebSocket on port 3000 that LG's own
+homie-tv controls LG webOS TVs through their local "second screen" API (SSAP): a WebSocket on port 3000 that LG's own
 phone app uses. Nothing goes through LG's cloud.
 
 ## TV setup

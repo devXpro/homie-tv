@@ -17,8 +17,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"github.com/devXpro/gpt-tv/internal/wol"
-	"github.com/devXpro/gpt-tv/tv"
+	"github.com/devXpro/homie-tv/internal/wol"
+	"github.com/devXpro/homie-tv/tv"
 )
 
 const (

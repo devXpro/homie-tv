@@ -16,8 +16,8 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 
-	"github.com/devXpro/gpt-tv/internal/wol"
-	"github.com/devXpro/gpt-tv/tv"
+	"github.com/devXpro/homie-tv/internal/wol"
+	"github.com/devXpro/homie-tv/tv"
 )
 
 const testMAC = "20:3d:bd:38:e1:c8"

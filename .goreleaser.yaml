@@ -1,17 +1,17 @@
 # GoReleaser v2 (tested with v2.20). Run by .github/workflows/release.yml on a `v*` tag; a local dry run is
 # `goreleaser release --snapshot --clean` (nothing is published in snapshot mode).
 #
-# Asset contract (gpt-home PLAN §5.1, read by gpt-home's internal/install): gpt-tv_<version>_<os>_<arch>.tar.gz with
+# Asset contract (homie PLAN §5.1, read by homie's internal/install): homie-tv_<version>_<os>_<arch>.tar.gz with
 # <version> WITHOUT the "v", 32-bit ARM spelled armv7, the binary at the archive root, checksums.txt and the plugin
-# manifest gpt-home-plugin.json as a separate release asset.
+# manifest homie-plugin.json as a separate release asset.
 version: 2
 
-project_name: gpt-tv
+project_name: homie-tv
 
 builds:
-  - id: gpt-tv
-    main: ./cmd/gpt-tv
-    binary: gpt-tv
+  - id: homie-tv
+    main: ./cmd/homie-tv
+    binary: homie-tv
     env:
       - CGO_ENABLED=0
     flags:
@@ -28,19 +28,19 @@ builds:
     ignore:
       - goos: darwin
         goarch: arm
-    # cmd/gpt-tv/main.go: `var version` -> `gpt-tv version` prints it.
+    # cmd/homie-tv/main.go: `var version` -> `homie-tv version` prints it.
     ldflags:
       - -s -w -X main.version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
 archives:
-  - id: gpt-tv
+  - id: homie-tv
     ids:
-      - gpt-tv
+      - homie-tv
     formats:
       - tar.gz
-    # gpt-tv_0.1.0_darwin_arm64.tar.gz, gpt-tv_0.1.0_linux_armv7.tar.gz
-    name_template: "gpt-tv_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
+    # homie-tv_0.1.0_darwin_arm64.tar.gz, homie-tv_0.1.0_linux_armv7.tar.gz
+    name_template: "homie-tv_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     files:
       - LICENSE
       - README.md
@@ -65,13 +65,13 @@ changelog:
 release:
   github:
     owner: devXpro
-    name: gpt-tv
+    name: homie-tv
   prerelease: auto
   extra_files:
     # The plugin manifest the hub reads (internal/install/manifest.go).
-    - glob: ./gpt-home-plugin.json
+    - glob: ./homie-plugin.json
   footer: |
     ## Install
 
-    In the GPT-Home admin, add a plugin from the GitHub repository `devXpro/gpt-tv`. The hub downloads the archive for
-    its platform, checks it against `checksums.txt` and reads `gpt-home-plugin.json`.
+    In the Homie admin, add a plugin from the GitHub repository `devXpro/homie-tv`. The hub downloads the archive for
+    its platform, checks it against `checksums.txt` and reads `homie-plugin.json`.

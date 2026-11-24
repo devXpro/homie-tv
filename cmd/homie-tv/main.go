@@ -1,8 +1,8 @@
-// Command gpt-tv is the GPT-Home TV plugin.
+// Command homie-tv is the Homie TV plugin.
 //
-//	gpt-tv [serve]   speak MCP over stdio to the hub (the default)
-//	gpt-tv discover  search the LAN for LG webOS TVs and print them
-//	gpt-tv version   print the version
+//	homie-tv [serve]   speak MCP over stdio to the hub (the default)
+//	homie-tv discover  search the LAN for LG webOS TVs and print them
+//	homie-tv version   print the version
 package main
 
 import (
@@ -15,20 +15,20 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/devXpro/gpt-home/pluginkit"
+	"github.com/devXpro/homie/pluginkit"
 
-	"github.com/devXpro/gpt-tv/internal/discovery"
-	"github.com/devXpro/gpt-tv/internal/store"
-	"github.com/devXpro/gpt-tv/internal/tools"
-	"github.com/devXpro/gpt-tv/provider/lgwebos"
+	"github.com/devXpro/homie-tv/internal/discovery"
+	"github.com/devXpro/homie-tv/internal/store"
+	"github.com/devXpro/homie-tv/internal/tools"
+	"github.com/devXpro/homie-tv/provider/lgwebos"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "0.0.0-dev"
 
-const usage = `usage: gpt-tv [serve | discover | version]
+const usage = `usage: homie-tv [serve | discover | version]
 
-  serve     speak MCP over stdio; the GPT-Home hub runs this (default)
+  serve     speak MCP over stdio; the Homie hub runs this (default)
   discover  search the LAN for LG webOS TVs and print them
   version   print the version
 `
@@ -38,7 +38,7 @@ func main() {
 	err := run(ctx, os.Args[1:], os.Stdout)
 	stop()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "gpt-tv:", err)
+		fmt.Fprintln(os.Stderr, "homie-tv:", err)
 		os.Exit(1)
 	}
 }

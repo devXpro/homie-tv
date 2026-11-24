@@ -28,14 +28,14 @@ func TestRunArgs(t *testing.T) {
 // TestServeOverStdio builds the binary and talks to it the way the hub does: over
 // stdio, in a fresh data dir.
 func TestServeOverStdio(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "gpt-tv")
+	bin := filepath.Join(t.TempDir(), "homie-tv")
 	build := exec.Command("go", "build", "-o", bin, ".") //nolint:gosec // test-built binary in a temp dir
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, out)
 	}
 	data := t.TempDir()
 	cmd := exec.Command(bin, "serve") //nolint:gosec // the binary built above
-	cmd.Env = append(os.Environ(), "GPT_HOME_DATA_DIR="+data, "GPT_HOME_LOG_LEVEL=error")
+	cmd.Env = append(os.Environ(), "HOMIE_DATA_DIR="+data, "HOMIE_LOG_LEVEL=error")
 	cmd.Stderr = os.Stderr
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -46,7 +46,7 @@ func TestServeOverStdio(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	if name := cs.InitializeResult().ServerInfo.Name; name != "gpt-tv" {
+	if name := cs.InitializeResult().ServerInfo.Name; name != "homie-tv" {
 		t.Errorf("serverInfo.name = %q", name)
 	}
 	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "tv_list", Arguments: map[string]any{}})

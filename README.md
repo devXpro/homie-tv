@@ -2,18 +2,18 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg">
     <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg">
-    <img alt="gpt-tv — your LG TV, by voice. A GPT-Home plugin." src="docs/assets/banner-dark.svg" width="100%">
+    <img alt="homie-tv — your LG TV, by voice. A Homie plugin." src="docs/assets/banner-dark.svg" width="100%">
   </picture>
 </p>
 
 <p align="center">
-  <a href="https://github.com/devXpro/gpt-tv/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/devXpro/gpt-tv/actions/workflows/ci.yml/badge.svg"></a>
-  <a href="https://github.com/devXpro/gpt-tv/releases"><img alt="Release" src="https://img.shields.io/github/v/release/devXpro/gpt-tv?include_prereleases&sort=semver"></a>
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/devXpro/gpt-tv"></a>
+  <a href="https://github.com/devXpro/homie-tv/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/devXpro/homie-tv/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/devXpro/homie-tv/releases"><img alt="Release" src="https://img.shields.io/github/v/release/devXpro/homie-tv?include_prereleases&sort=semver"></a>
+  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/devXpro/homie-tv"></a>
 </p>
 
-The TV plugin for [GPT-Home](https://github.com/devXpro/gpt-home). Say *"turn on the TV"*, *"volume twenty"* or
-*"switch to HDMI 2"* to ChatGPT, and your LG TV does it. The hub starts gpt-tv and speaks MCP to it over stdio; gpt-tv
+The TV plugin for [Homie](https://github.com/devXpro/homie). Say *"turn on the TV"*, *"volume twenty"* or
+*"switch to HDMI 2"* to ChatGPT, and your LG TV does it. The hub starts homie-tv and speaks MCP to it over stdio; homie-tv
 talks to the TV on your home network — no LG account, no cloud.
 
 ## Supported TVs
@@ -39,7 +39,7 @@ Why each one matters, the limits, and what to do when a TV does not wake: [docs/
 
 ## Install
 
-In the GPT-Home admin (`https://<your domain>/admin`):
+In the Homie admin (`https://<your domain>/admin`):
 
 1. **Devices → Add devices** → the TV module under *Recommended* → **Install**.
 2. Switch the TV on. Open **TVs** → **Find TVs**.
@@ -48,12 +48,12 @@ In the GPT-Home admin (`https://<your domain>/admin`):
 5. **What it does in ChatGPT → Turn TV on → Try without ChatGPT.**
 
 Then republish your ChatGPT Site settings so ChatGPT sees the new tools
-([how](https://github.com/devXpro/gpt-home/blob/main/docs/USING.md#when-tools-change)).
+([how](https://github.com/devXpro/homie/blob/main/docs/USING.md#when-tools-change)).
 
 A local build instead of a release:
 
 ```sh
-homed plugin add --id tv -- /path/to/gpt-tv serve
+homed plugin add --id tv -- /path/to/homie-tv serve
 ```
 
 ## Tools
@@ -83,14 +83,14 @@ the TV settings, or turn it on with the remote."*
 ## Commands
 
 ```sh
-gpt-tv serve      # MCP over stdio: what the hub runs (also the default)
-gpt-tv discover   # print the LG webOS TVs on this network (read-only)
-gpt-tv version
+homie-tv serve      # MCP over stdio: what the hub runs (also the default)
+homie-tv discover   # print the LG webOS TVs on this network (read-only)
+homie-tv version
 ```
 
 ## Data and security
 
-The TVs live in `tvs.json` (mode 0600) in `GPT_HOME_DATA_DIR`, which the hub sets (outside the hub: `./data`). It holds
+The TVs live in `tvs.json` (mode 0600) in `HOMIE_DATA_DIR`, which the hub sets (outside the hub: `./data`). It holds
 each TV's pairing key, so treat it as a secret. webOS 3.x serves SSAP over plain `ws://`, so the key crosses your LAN
 unencrypted: keep the TV on a network only trusted devices join. Details:
 [docs/families/lg-webos.md](docs/families/lg-webos.md#security).
@@ -98,24 +98,24 @@ unencrypted: keep the TV on a network only trusted devices join. Details:
 ## Development
 
 ```sh
-make build       # bin/gpt-tv
+make build       # bin/homie-tv
 make test        # go test -race ./...
 make lint        # golangci-lint v2, see .golangci.yml
 make test-live   # read-only checks against the real LAN: SSDP search and webOS hello
 ```
 
-`go.mod` has `replace github.com/devXpro/gpt-home => ../gpt-home`, so `pluginkit` comes from a sibling checkout of
-gpt-home:
+`go.mod` has `replace github.com/devXpro/homie => ../homie`, so `pluginkit` comes from a sibling checkout of
+homie:
 
 ```sh
-git clone https://github.com/devXpro/gpt-home.git
-git clone https://github.com/devXpro/gpt-tv.git
-make -C gpt-tv test
+git clone https://github.com/devXpro/homie.git
+git clone https://github.com/devXpro/homie-tv.git
+make -C homie-tv test
 ```
 
-This is for development only and goes away once gpt-home publishes a tagged `pluginkit`. Test suites:
+This is for development only and goes away once homie publishes a tagged `pluginkit`. Test suites:
 [docs/TESTING.md](docs/TESTING.md). How plugins work, and how to write one:
-[GPT-Home: Writing a plugin](https://github.com/devXpro/gpt-home/blob/main/docs/PLUGINS.md).
+[Homie: Writing a plugin](https://github.com/devXpro/homie/blob/main/docs/PLUGINS.md).
 
 ## License
 

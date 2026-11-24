@@ -7,13 +7,13 @@ import (
 	"os"
 	"testing"
 
-	"github.com/devXpro/gpt-tv/tv"
+	"github.com/devXpro/homie-tv/tv"
 )
 
 // TestLiveHello says hello to a real TV: read-only, no pairing, no commands. The host is
-// GPT_TV_HOST, by default Roman's TV. A TV that is off is skipped.
+// HOMIE_TV_HOST, by default Roman's TV. A TV that is off is skipped.
 func TestLiveHello(t *testing.T) {
-	host := os.Getenv("GPT_TV_HOST")
+	host := os.Getenv("HOMIE_TV_HOST")
 	if host == "" {
 		host = "192.168.68.66"
 	}

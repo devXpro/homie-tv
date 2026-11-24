@@ -1,15 +1,15 @@
-module github.com/devXpro/gpt-tv
+module github.com/devXpro/homie-tv
 
 go 1.26.0
 
 toolchain go1.26.11
 
-// Development only: pluginkit comes from a sibling gpt-home checkout until gpt-home publishes a tag.
-replace github.com/devXpro/gpt-home => ../gpt-home
+// Development only: pluginkit comes from a sibling homie checkout until homie publishes a tag.
+replace github.com/devXpro/homie => ../homie
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/devXpro/gpt-home v0.0.0-00010101000000-000000000000
+	github.com/devXpro/homie v0.0.0-00010101000000-000000000000
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 )
 

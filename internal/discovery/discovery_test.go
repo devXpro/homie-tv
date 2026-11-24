@@ -403,7 +403,7 @@ func TestParseProcARP(t *testing.T) {
 func TestMSearch(t *testing.T) {
 	got := string(mSearch(ssdpAddr, WebOSST, true))
 	want := "M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\n" +
-		"ST: urn:lge-com:service:webos-second-screen:1\r\nUSER-AGENT: gpt-tv UPnP/1.1\r\n\r\n"
+		"ST: urn:lge-com:service:webos-second-screen:1\r\nUSER-AGENT: homie-tv UPnP/1.1\r\n\r\n"
 	if got != want {
 		t.Errorf("mSearch() = %q\nwant %q", got, want)
 	}
