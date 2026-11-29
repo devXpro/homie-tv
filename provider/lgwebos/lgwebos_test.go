@@ -20,7 +20,7 @@ import (
 	"github.com/devXpro/homie-tv/tv"
 )
 
-const testMAC = "20:3d:bd:38:e1:c8"
+const testMAC = "02:00:00:00:00:01"
 
 // fakeTV is a fake SSAP server. It answers hello, register and request frames the way a
 // webOS 3.x TV does.
@@ -129,9 +129,9 @@ func testTV(addr, key string) *TV {
 
 func TestNewAddr(t *testing.T) {
 	tests := []struct{ host, want string }{
-		{"192.168.68.66", "192.168.68.66:3000"},
+		{"192.0.2.66", "192.0.2.66:3000"},
 		{"tv.lan", "tv.lan:3000"},
-		{"192.168.68.66:3001", "192.168.68.66:3001"},
+		{"192.0.2.66:3001", "192.0.2.66:3001"},
 	}
 	for _, tt := range tests {
 		if got := New(tt.host, "", "").addr; got != tt.want {

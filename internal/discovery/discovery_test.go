@@ -22,10 +22,10 @@ const descXML = `<?xml version="1.0"?>
   <specVersion><major>1</major><minor>0</minor></specVersion>
   <device>
     <deviceType>urn:schemas-upnp-org:device:Basic:1</deviceType>
-    <friendlyName>[LG] webOS TV UJ634V</friendlyName>
+    <friendlyName>[LG] webOS TV XX0000</friendlyName>
     <manufacturer>LG Electronics</manufacturer>
     <modelName>LG TV</modelName>
-    <modelNumber>49UJ634V-ZD</modelNumber>
+    <modelNumber>49XX0000-ZZ</modelNumber>
   </device>
 </root>`
 
@@ -85,7 +85,7 @@ func testFinder(target string) *finder {
 	f.wait = 300 * time.Millisecond
 	f.lookupMAC = func(_ context.Context, ip string) (string, error) {
 		if ip == "127.0.0.1" {
-			return "20:3d:bd:38:e1:c8", nil
+			return "02:00:00:00:00:01", nil
 		}
 		return "", ErrNoMAC
 	}
@@ -106,7 +106,7 @@ func TestDiscoverWebOSService(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Device{{
-		Host: "127.0.0.1", Name: "[LG] webOS TV UJ634V", Model: "49UJ634V-ZD", MAC: "20:3d:bd:38:e1:c8",
+		Host: "127.0.0.1", Name: "[LG] webOS TV XX0000", Model: "49XX0000-ZZ", MAC: "02:00:00:00:00:01",
 		Location: loc, Server: "WebOS/1.5 UPnP/1.0 webOSTV/1.0",
 	}}
 	if !reflect.DeepEqual(got, want) {
@@ -129,7 +129,7 @@ func TestDiscoverFallsBackToAll(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Model != "49UJ634V-ZD" {
+	if len(got) != 1 || got[0].Model != "49XX0000-ZZ" {
 		t.Fatalf("discover() = %+v, want the webOS TV only", got)
 	}
 	var searched []string
@@ -204,7 +204,7 @@ func TestProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Host != "127.0.0.1" || got.Model != "49UJ634V-ZD" || got.MAC != "20:3d:bd:38:e1:c8" {
+	if got.Host != "127.0.0.1" || got.Model != "49XX0000-ZZ" || got.MAC != "02:00:00:00:00:01" {
 		t.Errorf("probe() = %+v", got)
 	}
 	if _, err := f.probe(t.Context(), "tv.lan"); err == nil {
@@ -324,10 +324,10 @@ func TestMulticastIP(t *testing.T) {
 	}
 	var (
 		lo     = addr("127.0.0.1/8", net.FlagUp|net.FlagLoopback|net.FlagMulticast|net.FlagRunning)
-		wifi   = addr("192.168.68.10/22", lanFlags)
+		wifi   = addr("172.16.0.10/22", lanFlags)
 		eth    = addr("10.0.0.5/24", lanFlags)
 		vpn    = addr("10.8.0.2/32", tunFlags)
-		down   = addr("192.168.1.5/24", net.FlagBroadcast|net.FlagMulticast)
+		down   = addr("198.51.100.5/24", net.FlagBroadcast|net.FlagMulticast)
 		public = addr("203.0.113.7/24", lanFlags)
 	)
 	tests := []struct {
@@ -336,16 +336,16 @@ func TestMulticastIP(t *testing.T) {
 		route, near string
 		want        string // "" for none
 	}{
-		{"default route on the LAN", []ifaceAddr{lo, wifi}, "192.168.68.10", "", "192.168.68.10"},
-		{"a VPN holds the default route: the private LAN wins", []ifaceAddr{lo, vpn, wifi}, "10.8.0.2", "", "192.168.68.10"},
-		{"the TV's subnet wins over the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "192.168.68.66", "192.168.68.10"},
-		{"the TV's subnet wins over a VPN", []ifaceAddr{lo, vpn, eth, wifi}, "10.8.0.2", "192.168.68.66", "192.168.68.10"},
-		{"a TV on no local subnet: the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "172.16.5.5", "10.0.0.5"},
-		{"no default route: a private LAN address", []ifaceAddr{lo, down, wifi}, "", "", "192.168.68.10"},
+		{"default route on the LAN", []ifaceAddr{lo, wifi}, "172.16.0.10", "", "172.16.0.10"},
+		{"a VPN holds the default route: the private LAN wins", []ifaceAddr{lo, vpn, wifi}, "10.8.0.2", "", "172.16.0.10"},
+		{"the TV's subnet wins over the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "172.16.0.66", "172.16.0.10"},
+		{"the TV's subnet wins over a VPN", []ifaceAddr{lo, vpn, eth, wifi}, "10.8.0.2", "172.16.0.66", "172.16.0.10"},
+		{"a TV on no local subnet: the default route", []ifaceAddr{lo, eth, wifi}, "10.0.0.5", "172.31.5.5", "10.0.0.5"},
+		{"no default route: a private LAN address", []ifaceAddr{lo, down, wifi}, "", "", "172.16.0.10"},
 		{"a VPN and no LAN: the tunnel after all", []ifaceAddr{lo, vpn}, "10.8.0.2", "", "10.8.0.2"},
-		{"no interface list: the default route", nil, "192.168.68.10", "", "192.168.68.10"},
+		{"no interface list: the default route", nil, "172.16.0.10", "", "172.16.0.10"},
 		{"loopback, down and public interfaces are not a private LAN", []ifaceAddr{lo, down, public}, "", "", ""},
-		{"a TV on a down interface's subnet", []ifaceAddr{lo, down, eth}, "", "192.168.1.66", "10.0.0.5"},
+		{"a TV on a down interface's subnet", []ifaceAddr{lo, down, eth}, "", "198.51.100.66", "10.0.0.5"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -358,16 +358,16 @@ func TestMulticastIP(t *testing.T) {
 }
 
 func TestParseBSDARP(t *testing.T) {
-	ip := net.ParseIP("192.168.68.66")
+	ip := net.ParseIP("192.0.2.66")
 	tests := []struct {
 		out, want string
 		ok        bool
 	}{
-		{"? (192.168.68.66) at 20:3d:bd:38:e1:c8 on en0 ifscope [ethernet]\n", "20:3d:bd:38:e1:c8", true},
-		{"? (192.168.68.66) at 0:1a:2:b:e1:c8 on en0 ifscope [ethernet]\n", "00:1a:02:0b:e1:c8", true},
-		{"? (192.168.68.66) at (incomplete) on en0 ifscope [ethernet]\n", "", false},
-		{"192.168.68.66 (192.168.68.66) -- no entry\n", "", false},
-		{"? (192.168.68.6) at 20:3d:bd:38:e1:c8 on en0\n", "", false},
+		{"? (192.0.2.66) at 02:00:00:00:00:01 on en0 ifscope [ethernet]\n", "02:00:00:00:00:01", true},
+		{"? (192.0.2.66) at 0:1a:2:b:e1:f8 on en0 ifscope [ethernet]\n", "00:1a:02:0b:e1:f8", true},
+		{"? (192.0.2.66) at (incomplete) on en0 ifscope [ethernet]\n", "", false},
+		{"192.0.2.66 (192.0.2.66) -- no entry\n", "", false},
+		{"? (192.0.2.6) at 02:00:00:00:00:01 on en0\n", "", false},
 		{"", "", false},
 	}
 	for _, tt := range tests {
@@ -383,14 +383,14 @@ func TestParseBSDARP(t *testing.T) {
 
 func TestParseProcARP(t *testing.T) {
 	const table = `IP address       HW type     Flags       HW address            Mask     Device
-192.168.68.1     0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0
-192.168.68.66    0x1         0x2         20:3d:bd:38:e1:c8     *        wlan0
-192.168.68.70    0x1         0x0         00:00:00:00:00:00     *        wlan0
+192.0.2.1     0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0
+192.0.2.66    0x1         0x2         02:00:00:00:00:01     *        wlan0
+192.0.2.70    0x1         0x0         00:00:00:00:00:00     *        wlan0
 `
 	tests := []struct{ ip, want string }{
-		{"192.168.68.66", "20:3d:bd:38:e1:c8"},
-		{"192.168.68.70", ""},
-		{"192.168.68.99", ""},
+		{"192.0.2.66", "02:00:00:00:00:01"},
+		{"192.0.2.70", ""},
+		{"192.0.2.99", ""},
 	}
 	for _, tt := range tests {
 		got, err := parseProcARP(strings.NewReader(table), net.ParseIP(tt.ip))
@@ -407,7 +407,7 @@ func TestMSearch(t *testing.T) {
 	if got != want {
 		t.Errorf("mSearch() = %q\nwant %q", got, want)
 	}
-	if strings.Contains(string(mSearch("192.168.68.66:1900", WebOSST, false)), "MX:") {
+	if strings.Contains(string(mSearch("192.0.2.66:1900", WebOSST, false)), "MX:") {
 		t.Error("a unicast M-SEARCH carries MX")
 	}
 }

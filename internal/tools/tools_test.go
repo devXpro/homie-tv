@@ -143,11 +143,11 @@ func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 var (
 	livingRoom = store.TV{
 		ID: "tv", Name: "Living room TV", Family: store.FamilyLGWebOS,
-		Host: "192.168.68.66", MAC: "20:3d:bd:38:e1:c8", Model: "49UJ634V-ZD", Key: secretKey,
+		Host: "192.0.2.66", MAC: "02:00:00:00:00:01", Model: "49XX0000-ZZ", Key: secretKey,
 	}
 	bedroom = store.TV{
 		ID: "bedroom", Name: "Bedroom", Family: store.FamilyLGWebOS,
-		Host: "192.168.68.67", MAC: "20:3d:bd:38:e1:c9", Model: "43UK6300",
+		Host: "192.0.2.67", MAC: "02:00:00:00:00:02", Model: "43XX0100",
 	}
 )
 
@@ -395,8 +395,8 @@ func TestErrorHints(t *testing.T) {
 }
 
 func TestListStates(t *testing.T) {
-	kitchen := store.TV{ID: "kitchen", Name: "Kitchen", Family: store.FamilyLGWebOS, Host: "192.168.68.68", Key: "k2"}
-	hall := store.TV{ID: "hall", Name: "Hall", Family: store.FamilyLGWebOS, Host: "192.168.68.69", Key: "k3"}
+	kitchen := store.TV{ID: "kitchen", Name: "Kitchen", Family: store.FamilyLGWebOS, Host: "192.0.2.68", Key: "k2"}
+	hall := store.TV{ID: "hall", Name: "Hall", Family: store.FamilyLGWebOS, Host: "192.0.2.69", Key: "k3"}
 	f := newFixture(t, livingRoom, bedroom, kitchen, hall)
 	f.devices["tv"].power = "on"
 	f.arp[bedroom.Host] = true // no answer, but its network card answers ARP
@@ -409,10 +409,10 @@ func TestListStates(t *testing.T) {
 	b, _ := json.Marshal(r.data)
 	_ = json.Unmarshal(b, &got)
 	want := []Item{
-		{ID: "tv", Name: "Living room TV", Subtitle: "49UJ634V-ZD · 192.168.68.66", State: "on"},
-		{ID: "bedroom", Name: "Bedroom", Subtitle: "43UK6300 · 192.168.68.67 · not paired", State: "off"},
-		{ID: "kitchen", Name: "Kitchen", Subtitle: "192.168.68.68", State: "offline"},
-		{ID: "hall", Name: "Hall", Subtitle: "192.168.68.69", State: "off"},
+		{ID: "tv", Name: "Living room TV", Subtitle: "49XX0000-ZZ · 192.0.2.66", State: "on"},
+		{ID: "bedroom", Name: "Bedroom", Subtitle: "43XX0100 · 192.0.2.67 · not paired", State: "off"},
+		{ID: "kitchen", Name: "Kitchen", Subtitle: "192.0.2.68", State: "offline"},
+		{ID: "hall", Name: "Hall", Subtitle: "192.0.2.69", State: "off"},
 	}
 	if !slices.Equal(got.Items, want) {
 		t.Errorf("items = %+v\nwant %+v", got.Items, want)
@@ -427,17 +427,17 @@ func TestListStates(t *testing.T) {
 func TestDiscover(t *testing.T) {
 	f := newFixture(t, livingRoom)
 	f.found = []discovery.Device{
-		{Host: "192.168.68.66", Name: "[LG] webOS TV UJ634V", Model: "49UJ634V-ZD", MAC: "20:3d:bd:38:e1:c8"},
-		{Host: "192.168.68.70", Name: "[LG] webOS TV OLED", Model: "OLED55C1", MAC: "aa:bb:cc:dd:ee:ff"},
+		{Host: "192.0.2.66", Name: "[LG] webOS TV XX0000", Model: "49XX0000-ZZ", MAC: "02:00:00:00:00:01"},
+		{Host: "192.0.2.70", Name: "[LG] webOS TV OLED", Model: "OLED55C1", MAC: "aa:bb:cc:dd:ee:ff"},
 	}
 	r := f.call(t, "tv_discover", nil)
 	if r.isError {
 		t.Fatal(r.text)
 	}
-	want := `{"message":"Found 2 TV(s): [LG] webOS TV UJ634V at 192.168.68.66 (49UJ634V-ZD), already added as tv; ` +
-		`[LG] webOS TV OLED at 192.168.68.70 (OLED55C1).",` +
-		`"tvs":[{"added":"tv","host":"192.168.68.66","mac":"20:3d:bd:38:e1:c8","model":"49UJ634V-ZD","name":"[LG] webOS TV UJ634V"},` +
-		`{"host":"192.168.68.70","mac":"aa:bb:cc:dd:ee:ff","model":"OLED55C1","name":"[LG] webOS TV OLED"}]}`
+	want := `{"message":"Found 2 TV(s): [LG] webOS TV XX0000 at 192.0.2.66 (49XX0000-ZZ), already added as tv; ` +
+		`[LG] webOS TV OLED at 192.0.2.70 (OLED55C1).",` +
+		`"tvs":[{"added":"tv","host":"192.0.2.66","mac":"02:00:00:00:00:01","model":"49XX0000-ZZ","name":"[LG] webOS TV XX0000"},` +
+		`{"host":"192.0.2.70","mac":"aa:bb:cc:dd:ee:ff","model":"OLED55C1","name":"[LG] webOS TV OLED"}]}`
 	if got, _ := json.Marshal(r.data); string(got) != want {
 		t.Errorf("structured = %s\nwant %s", got, want)
 	}
@@ -454,17 +454,17 @@ func TestDiscover(t *testing.T) {
 func TestAdd(t *testing.T) {
 	f := newFixture(t)
 	f.found = []discovery.Device{
-		{Host: "192.168.68.66", Name: "[LG] webOS TV UJ634V", Model: "49UJ634V-ZD", MAC: "20:3d:bd:38:e1:c8"},
-		{Host: "192.168.68.67", Name: "[LG] webOS TV UK6300", Model: "43UK6300", MAC: "20:3d:bd:38:e1:c9"},
-		{Host: "192.168.68.68", Name: "[LG] webOS TV", Model: "X"},
+		{Host: "192.0.2.66", Name: "[LG] webOS TV XX0000", Model: "49XX0000-ZZ", MAC: "02:00:00:00:00:01"},
+		{Host: "192.0.2.67", Name: "[LG] webOS TV XX0100", Model: "43XX0100", MAC: "02:00:00:00:00:02"},
+		{Host: "192.0.2.68", Name: "[LG] webOS TV", Model: "X"},
 	}
-	r := f.call(t, "tv_add", map[string]any{"host": "192.168.68.66"})
+	r := f.call(t, "tv_add", map[string]any{"host": "192.0.2.66"})
 	if r.isError {
 		t.Fatal(r.text)
 	}
 	got, err := f.store.Get("tv")
-	want := store.TV{ID: "tv", Name: "webOS TV UJ634V", Family: store.FamilyLGWebOS, Host: "192.168.68.66",
-		MAC: "20:3d:bd:38:e1:c8", Model: "49UJ634V-ZD"}
+	want := store.TV{ID: "tv", Name: "webOS TV XX0000", Family: store.FamilyLGWebOS, Host: "192.0.2.66",
+		MAC: "02:00:00:00:00:01", Model: "49XX0000-ZZ"}
 	if err != nil || got != want {
 		t.Errorf("stored %+v, %v\nwant %+v", got, err, want)
 	}
@@ -473,12 +473,12 @@ func TestAdd(t *testing.T) {
 		args map[string]any
 		text string
 	}{
-		{map[string]any{"host": "192.168.68.66"}, "already added"},
-		{map[string]any{"host": "192.168.68.99"}, "No LG webOS TV answered"},
-		{map[string]any{"host": "192.168.68.68"}, "MAC address"},
-		{map[string]any{"host": "192.168.68.67", "name": "WEBOS tv uj634v"}, "already called"},
-		{map[string]any{"host": "192.168.68.67", "id": "tv"}, "taken"},
-		{map[string]any{"host": "192.168.68.67", "id": "Bad Id"}, ""},
+		{map[string]any{"host": "192.0.2.66"}, "already added"},
+		{map[string]any{"host": "192.0.2.99"}, "No LG webOS TV answered"},
+		{map[string]any{"host": "192.0.2.68"}, "MAC address"},
+		{map[string]any{"host": "192.0.2.67", "name": "WEBOS tv xx0000"}, "already called"},
+		{map[string]any{"host": "192.0.2.67", "id": "tv"}, "taken"},
+		{map[string]any{"host": "192.0.2.67", "id": "Bad Id"}, ""},
 	}
 	for _, e := range errs {
 		if r := f.call(t, "tv_add", e.args); !r.isError || !strings.Contains(r.text, e.text) {
@@ -486,7 +486,7 @@ func TestAdd(t *testing.T) {
 		}
 	}
 
-	r = f.call(t, "tv_add", map[string]any{"host": "192.168.68.67", "name": "Bedroom"})
+	r = f.call(t, "tv_add", map[string]any{"host": "192.0.2.67", "name": "Bedroom"})
 	if r.isError {
 		t.Fatal(r.text)
 	}

@@ -12,7 +12,7 @@ import (
 
 var livingRoom = TV{
 	ID: "living-room", Name: "Living room TV", Family: FamilyLGWebOS,
-	Host: "192.168.68.66", MAC: "20:3d:bd:38:e1:c8", Model: "49UJ634V-ZD",
+	Host: "192.0.2.66", MAC: "02:00:00:00:00:01", Model: "49XX0000-ZZ",
 }
 
 func TestEmpty(t *testing.T) {
@@ -95,9 +95,9 @@ func TestFileModeAndFormat(t *testing.T) {
       "id": "living-room",
       "name": "Living room TV",
       "family": "lg-webos",
-      "host": "192.168.68.66",
-      "mac": "20:3d:bd:38:e1:c8",
-      "model": "49UJ634V-ZD",
+      "host": "192.0.2.66",
+      "mac": "02:00:00:00:00:01",
+      "model": "49XX0000-ZZ",
       "key": ""
     }
   ]

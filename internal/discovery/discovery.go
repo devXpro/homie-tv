@@ -34,8 +34,8 @@ const (
 // Device is one TV found on the LAN.
 type Device struct {
 	Host     string `json:"host"`            // IPv4 address
-	Name     string `json:"name,omitempty"`  // UPnP friendlyName, e.g. "[LG] webOS TV UJ634V"
-	Model    string `json:"model,omitempty"` // UPnP modelNumber (or modelName), e.g. "49UJ634V-ZD"
+	Name     string `json:"name,omitempty"`  // UPnP friendlyName, e.g. "[LG] webOS TV XX0000"
+	Model    string `json:"model,omitempty"` // UPnP modelNumber (or modelName), e.g. "49XX0000-ZZ"
 	MAC      string `json:"mac,omitempty"`   // from the ARP table; empty if it could not be read
 	Location string `json:"-"`               // URL of the UPnP description
 	Server   string `json:"-"`               // the SSDP SERVER header

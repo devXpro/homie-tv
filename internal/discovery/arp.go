@@ -86,7 +86,7 @@ func readARP(ctx context.Context, ip net.IP) (string, error) {
 
 // parseBSDARP reads the output of `arp -n <ip>` on macOS and the BSDs:
 //
-//	? (192.168.68.66) at 20:3d:bd:38:e1:c8 on en0 ifscope [ethernet]
+//	? (192.0.2.66) at 02:00:00:00:00:01 on en0 ifscope [ethernet]
 //
 // macOS drops leading zeros in each octet ("0:1a:2:..."); the result is normalized.
 func parseBSDARP(out string, ip net.IP) (string, error) {
@@ -105,7 +105,7 @@ func parseBSDARP(out string, ip net.IP) (string, error) {
 // parseProcARP reads Linux /proc/net/arp:
 //
 //	IP address       HW type     Flags       HW address            Mask     Device
-//	192.168.68.66    0x1         0x2         20:3d:bd:38:e1:c8     *        wlan0
+//	192.0.2.66    0x1         0x2         02:00:00:00:00:01     *        wlan0
 func parseProcARP(r io.Reader, ip net.IP) (string, error) {
 	sc := bufio.NewScanner(r)
 	for sc.Scan() {

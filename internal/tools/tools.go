@@ -140,7 +140,7 @@ func New(env Env, version string) *mcp.Server {
 		Description: "Adds the LG webOS TV at an IPv4 address and reads its model and MAC address. " +
 			"The TV must be on. Pair it afterwards with tv_pair.",
 		InputSchema: object(map[string]any{
-			"host": map[string]any{"type": "string", "description": "The TV's IPv4 address, e.g. 192.168.1.20."},
+			"host": map[string]any{"type": "string", "description": "The TV's IPv4 address, e.g. 192.0.2.20."},
 			"name": map[string]any{"type": "string", "description": "What people call the TV, e.g. Living room TV."},
 			"id": map[string]any{
 				"type": "string", "pattern": idPattern,

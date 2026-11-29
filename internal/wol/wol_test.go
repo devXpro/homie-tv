@@ -10,11 +10,11 @@ import (
 )
 
 func TestPacket(t *testing.T) {
-	p, err := Packet("20:3d:bd:38:e1:c8")
+	p, err := Packet("02:00:00:00:00:01")
 	if err != nil {
 		t.Fatal(err)
 	}
-	mac := []byte{0x20, 0x3d, 0xbd, 0x38, 0xe1, 0xc8}
+	mac := []byte{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}
 	want := append(bytes.Repeat([]byte{0xff}, 6), bytes.Repeat(mac, 16)...)
 	if !bytes.Equal(p, want) {
 		t.Errorf("Packet() = % x\nwant % x", p, want)
@@ -36,7 +36,7 @@ func TestSend(t *testing.T) {
 	}
 	defer ln.Close()
 
-	const mac = "20:3d:bd:38:e1:c8"
+	const mac = "02:00:00:00:00:01"
 	if err := Send(context.Background(), mac, ln.LocalAddr().String()); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestSend(t *testing.T) {
 
 // TestSendToSeveral: every address gets the packet, and one that fails does not stop the others.
 func TestSendToSeveral(t *testing.T) {
-	const mac = "20:3d:bd:38:e1:c8"
+	const mac = "02:00:00:00:00:01"
 	want, _ := Packet(mac)
 	var addrs []string
 	var listeners []net.PacketConn
@@ -101,11 +101,11 @@ func TestDirectedBroadcast(t *testing.T) {
 	}
 	var (
 		lo   = addr("127.0.0.1/8", net.FlagUp|net.FlagLoopback|net.FlagMulticast|net.FlagRunning)
-		wifi = addr("192.168.68.10/22", lanFlags)
+		wifi = addr("192.0.2.10/22", lanFlags)
 		eth  = addr("10.0.0.5/24", lanFlags)
 		vpn  = addr("10.8.0.2/32", tunFlags)
-		down = addr("192.168.1.5/24", net.FlagBroadcast|net.FlagMulticast)
-		p2p  = addr("192.168.5.0/31", lanFlags)
+		down = addr("198.51.100.5/24", net.FlagBroadcast|net.FlagMulticast)
+		p2p  = addr("203.0.113.0/31", lanFlags)
 	)
 	tests := []struct {
 		name      string
@@ -113,15 +113,15 @@ func TestDirectedBroadcast(t *testing.T) {
 		tv, route string
 		want      string // "" for none
 	}{
-		{"the TV's subnet", []ifaceAddr{lo, wifi}, "192.168.68.66", "192.168.68.10", "192.168.71.255"},
-		{"behind a full-tunnel VPN", []ifaceAddr{lo, vpn, wifi}, "192.168.68.66", "10.8.0.2", "192.168.71.255"},
+		{"the TV's subnet", []ifaceAddr{lo, wifi}, "192.0.2.66", "192.0.2.10", "192.0.3.255"},
+		{"behind a full-tunnel VPN", []ifaceAddr{lo, vpn, wifi}, "192.0.2.66", "10.8.0.2", "192.0.3.255"},
 		{"another subnet: the mask of the routed interface", []ifaceAddr{lo, eth}, "10.0.7.66", "10.0.0.5", "10.0.7.255"},
 		{"another subnet through a tunnel", []ifaceAddr{lo, vpn, eth}, "172.16.0.66", "10.8.0.2", ""},
 		{"no route either", []ifaceAddr{lo, eth}, "172.16.0.66", "", ""},
-		{"an interface that is down", []ifaceAddr{lo, down}, "192.168.1.66", "", ""},
-		{"a /31 link has no broadcast address", []ifaceAddr{lo, p2p}, "192.168.5.1", "192.168.5.0", ""},
+		{"an interface that is down", []ifaceAddr{lo, down}, "198.51.100.66", "", ""},
+		{"a /31 link has no broadcast address", []ifaceAddr{lo, p2p}, "203.0.113.1", "203.0.113.0", ""},
 		{"loopback", []ifaceAddr{lo}, "127.0.0.2", "127.0.0.1", ""},
-		{"no interface list", nil, "192.168.68.66", "192.168.68.10", ""},
+		{"no interface list", nil, "192.0.2.66", "192.0.2.10", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
