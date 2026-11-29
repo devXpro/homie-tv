@@ -21,9 +21,19 @@ With the TV switched on:
 
 1. `tv_discover` lists the TVs that answer the SSDP search (`urn:lge-com:service:webos-second-screen:1`, or any device
    whose SERVER header names webOS).
-2. `tv_add(host)` reads the name and model from the TV's UPnP description and the MAC address from the ARP table.
-3. `tv_pair(tv)` — the TV shows a prompt; press **OK** on the remote within 2 minutes. The TV issues a client key; the
-   plugin keeps it in `tvs.json`.
+2. `tv_add(host)` reads the name and model from the TV's UPnP description and the MAC address from the ARP table. The
+   plugin reads the kernel's table itself (on macOS a routing-table dump, as `arp` does) instead of running `arp`: an
+   `arp` started by a background program was seen to get no entries at all from macOS's local network privacy. A TV
+   whose address is not in the table is added all the same; it says its MAC address when it pairs.
+3. Pair it, one of two ways. The TV issues a client key; the plugin keeps it in `tvs.json`.
+   - `tv_pair(tv)` — the TV shows a prompt; press **OK** on the remote within 2 minutes.
+   - Without a remote: `tv_pair_code(tv)` registers with pairing type `PIN`, so the TV shows a code on its screen;
+     `tv_enter_code(tv, code)` sends it (`ssap://pairing/setPin`) on the same connection, which the plugin keeps open
+     for 2 minutes. A code the TV turns down can be entered again; when the TV ends the pairing, `tv_pair_code`
+     starts over with a new code.
+4. Once paired, the plugin asks the TV for its MAC address (`ssap://com.webos.service.connectionmanager/getinfo`,
+   with `getStatus` to tell the wired interface from Wi-Fi) and keeps it for Wake-on-LAN, in place of the one from
+   the ARP table.
 
 The pairing prompt lists the permissions of the "LG Remote App" manifest (copied from home-assistant-libs/aiowebostv),
 because that signed manifest is the one older firmware accepts.
@@ -63,9 +73,9 @@ show the pairing prompt. The plugin does not wait for an answer: it hangs up at 
 paired", and `tv_list` falls back to `hello`. So a forgotten key can also bring up the prompt when someone only reads
 the TV list.
 
-To fix it, turn the TV on, run `tv_pair` and press **OK** on the remote; the new key replaces the old one. If pairing
-keeps failing, or the TV has a new address, remove it with `tv_remove` and set it up again with `tv_add` and
-`tv_pair`.
+To fix it, turn the TV on and pair it again (`tv_pair` and **OK** on the remote, or `tv_pair_code` and
+`tv_enter_code`); the new key replaces the old one. If pairing keeps failing, or the TV has a new address, remove it
+with `tv_remove` and set it up again with `tv_add` and a pairing.
 
 ## Security
 

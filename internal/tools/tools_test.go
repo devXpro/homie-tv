@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/devXpro/homie/pluginkit"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -30,6 +31,76 @@ type fakeDevice struct {
 	pairErr error
 	// beforePair, if set, runs at the start of Pair.
 	beforePair func(context.Context)
+	// Pairing with a code: StartPINPairing fails with startErr, or returns knownKey and no session, or a session that
+	// takes code and returns pinKey; endOnWrong makes a wrong code end it.
+	startErr     error
+	knownKey     string
+	code, pinKey string
+	endOnWrong   bool
+	sessions     []*fakeSession
+	mac          string // what MAC reports; "" makes it fail
+}
+
+func (d *fakeDevice) StartPINPairing(context.Context) (string, tv.PINSession, error) {
+	_ = d.record("pair code")
+	switch {
+	case d.startErr != nil:
+		return "", nil, d.startErr
+	case d.knownKey != "":
+		return d.knownKey, nil, nil
+	}
+	s := &fakeSession{code: d.code, key: d.pinKey, endOnWrong: d.endOnWrong}
+	d.mu.Lock()
+	d.sessions = append(d.sessions, s)
+	d.mu.Unlock()
+	return "", s, nil
+}
+
+func (d *fakeDevice) MAC(context.Context) (string, error) {
+	if d.mac == "" {
+		return "", errors.New("the TV did not say")
+	}
+	return d.mac, nil
+}
+
+func (d *fakeDevice) session(i int) *fakeSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sessions[i]
+}
+
+// fakeSession is a pairing with a code on a fake TV.
+type fakeSession struct {
+	mu                 sync.Mutex
+	code, key          string
+	endOnWrong, closed bool
+}
+
+func (s *fakeSession) Submit(_ context.Context, pin string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.closed:
+		return "", fmt.Errorf("fake: %w", tv.ErrPairingEnded)
+	case pin != s.code && s.endOnWrong:
+		s.closed = true
+		return "", fmt.Errorf("fake: %w", tv.ErrPairingEnded)
+	case pin != s.code:
+		return "", fmt.Errorf("fake: %w", tv.ErrWrongPIN)
+	}
+	return s.key, nil
+}
+
+func (s *fakeSession) Close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+}
+
+func (s *fakeSession) isClosed() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.closed
 }
 
 func (d *fakeDevice) record(c string) error {
@@ -93,7 +164,7 @@ func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 		if err := f.store.Add(x); err != nil {
 			t.Fatal(err)
 		}
-		f.devices[x.ID] = &fakeDevice{pairKey: "new-key"}
+		f.devices[x.ID] = &fakeDevice{pairKey: "new-key", code: "12345678", pinKey: secretKey}
 	}
 	env := Env{
 		Store: f.store,
@@ -229,6 +300,8 @@ func TestToolList(t *testing.T) {
 		"tv_discover":   {admin: true, timeout: 30, readOnly: true},
 		"tv_add":        {admin: true},
 		"tv_pair":       {admin: true, timeout: 180},
+		"tv_pair_code":  {admin: true},
+		"tv_enter_code": {admin: true, timeout: 60},
 		"tv_remove":     {admin: true},
 		"tv_rename":     {admin: true},
 	}
@@ -268,8 +341,8 @@ func TestToolList(t *testing.T) {
 	if len(wants) != 0 {
 		t.Errorf("missing tools: %v", wants)
 	}
-	if assistant != 5 || admin != 5 {
-		t.Errorf("%d assistant and %d admin tools, want 5 and 5", assistant, admin)
+	if assistant != 5 || admin != 7 {
+		t.Errorf("%d assistant and %d admin tools, want 5 and 7", assistant, admin)
 	}
 }
 
@@ -475,7 +548,6 @@ func TestAdd(t *testing.T) {
 	}{
 		{map[string]any{"host": "192.0.2.66"}, "already added"},
 		{map[string]any{"host": "192.0.2.99"}, "No LG webOS TV answered"},
-		{map[string]any{"host": "192.0.2.68"}, "MAC address"},
 		{map[string]any{"host": "192.0.2.67", "name": "WEBOS tv xx0000"}, "already called"},
 		{map[string]any{"host": "192.0.2.67", "id": "tv"}, "taken"},
 		{map[string]any{"host": "192.0.2.67", "id": "Bad Id"}, ""},
@@ -493,8 +565,17 @@ func TestAdd(t *testing.T) {
 	if _, err := f.store.Get("tv-2"); err != nil {
 		t.Errorf("second TV id: %v", err)
 	}
-	if !strings.Contains(r.raw, `"paired":false`) {
+	if !strings.Contains(r.raw, `"paired":false`) || !strings.Contains(r.text, "tv_pair_code") {
 		t.Errorf("result %s", r.raw)
+	}
+
+	// No MAC address in the ARP table: added all the same, the address comes with the pairing.
+	r = f.call(t, "tv_add", map[string]any{"host": "192.0.2.68"})
+	if r.isError || !strings.Contains(r.text, "read when it pairs") {
+		t.Fatalf("add without a MAC = %v %q", r.isError, r.text)
+	}
+	if got, err := f.store.Get("tv-3"); err != nil || got.MAC != "" || got.Host != "192.0.2.68" {
+		t.Errorf("stored %+v, %v", got, err)
 	}
 }
 
@@ -506,8 +587,27 @@ func TestPair(t *testing.T) {
 	if r.isError || r.text != "Paired with Bedroom." || !strings.Contains(r.raw, `"paired":true`) {
 		t.Fatalf("pair = %v %s", r.isError, r.raw)
 	}
-	if got, _ := f.store.Get("bedroom"); got.Key != secretKey {
-		t.Errorf("stored key %q", got.Key)
+	if got, _ := f.store.Get("bedroom"); got.Key != secretKey || got.MAC != bedroom.MAC {
+		t.Errorf("stored key %q, MAC %q: a TV that does not say keeps the MAC from tv_add", got.Key, got.MAC)
+	}
+
+	// The MAC address the TV reports replaces the one from the ARP table.
+	f = newFixture(t, unpaired)
+	f.devices["bedroom"].pairKey = secretKey
+	f.devices["bedroom"].mac = "02:00:00:00:00:aa"
+	if r := f.call(t, "tv_pair", map[string]any{"tv": "bedroom"}); r.isError || r.text != "Paired with Bedroom." {
+		t.Fatalf("pair = %v %q", r.isError, r.text)
+	}
+	if got, _ := f.store.Get("bedroom"); got.MAC != "02:00:00:00:00:aa" {
+		t.Errorf("stored MAC %q, want the TV's own", got.MAC)
+	}
+
+	// No MAC address at all: paired, with a warning.
+	noMAC := bedroom
+	noMAC.MAC = ""
+	f = newFixture(t, noMAC)
+	if r := f.call(t, "tv_pair", map[string]any{"tv": "bedroom"}); r.isError || !strings.Contains(r.text, "did not say its MAC") {
+		t.Errorf("pair without a MAC = %v %q", r.isError, r.text)
 	}
 
 	tests := []struct {
@@ -528,6 +628,105 @@ func TestPair(t *testing.T) {
 			t.Error("a failed pairing stored a key")
 		}
 	}
+}
+
+func TestPairWithCode(t *testing.T) {
+	enter := func(f *fixture, code string) reply {
+		return f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": code})
+	}
+	f := newFixture(t, bedroom)
+	d := f.devices["bedroom"]
+	d.mac = "02:00:00:00:00:aa"
+	if r := enter(f, "12345678"); !r.isError || !strings.Contains(r.text, "not waiting for a code") {
+		t.Errorf("a code before tv_pair_code = %v %q", r.isError, r.text)
+	}
+	r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+	if r.isError || r.text != "Bedroom shows a pairing code now. Enter it with tv_enter_code within 2 minutes." {
+		t.Fatalf("pair code = %v %q", r.isError, r.text)
+	}
+	if r := enter(f, " "); !r.isError || !strings.Contains(r.text, "Enter the code") {
+		t.Errorf("an empty code = %v %q", r.isError, r.text)
+	}
+	if r := enter(f, "00000000"); !r.isError || !strings.Contains(r.text, "did not accept the code 00000000") {
+		t.Errorf("a wrong code = %v %q", r.isError, r.text)
+	}
+	r = enter(f, " 1234 5678 ") // spaces as people type them
+	if r.isError || r.text != "Paired with Bedroom." || !strings.Contains(r.raw, `"paired":true`) {
+		t.Fatalf("the right code after a wrong one = %v %s", r.isError, r.raw)
+	}
+	if got, _ := f.store.Get("bedroom"); got.Key != secretKey || got.MAC != "02:00:00:00:00:aa" {
+		t.Errorf("stored key %q, MAC %q", got.Key, got.MAC)
+	}
+	if !d.session(0).isClosed() {
+		t.Error("the finished pairing was not closed")
+	}
+	if r := enter(f, "12345678"); !r.isError || !strings.Contains(r.text, "not waiting for a code") {
+		t.Errorf("a code after pairing = %v %q", r.isError, r.text)
+	}
+
+	// A new code replaces the one before.
+	f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+	f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+	if !d.session(1).isClosed() || d.session(2).isClosed() {
+		t.Error("a new code did not replace the old one")
+	}
+}
+
+func TestPairWithCodeFailures(t *testing.T) {
+	t.Run("the TV ends the pairing", func(t *testing.T) {
+		f := newFixture(t, bedroom)
+		f.devices["bedroom"].endOnWrong = true
+		f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+		r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "1"})
+		if !r.isError || !strings.Contains(r.text, "Run tv_pair_code again") {
+			t.Errorf("ended pairing = %v %q", r.isError, r.text)
+		}
+		if r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "12345678"}); !strings.Contains(r.text, "not waiting") {
+			t.Errorf("a code after the end = %q", r.text)
+		}
+	})
+	t.Run("no code shown", func(t *testing.T) {
+		for _, tt := range []struct {
+			err  error
+			hint string
+		}{
+			{fmt.Errorf("x: %w", tv.ErrUnreachable), "Turn it on"},
+			{errors.New("lgwebos: the TV shows its OK prompt instead of a code"), "OK button on the remote"},
+		} {
+			f := newFixture(t, bedroom)
+			f.devices["bedroom"].startErr = tt.err
+			if r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"}); !r.isError || !strings.Contains(r.text, tt.hint) {
+				t.Errorf("pair code with %v = %v %q", tt.err, r.isError, r.text)
+			}
+		}
+	})
+	t.Run("the TV still knows Homie", func(t *testing.T) {
+		f := newFixture(t, bedroom)
+		f.devices["bedroom"].knownKey = secretKey
+		if r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"}); r.isError || r.text != "Paired with Bedroom." {
+			t.Errorf("pair code with a known key = %v %q", r.isError, r.text)
+		}
+		if got, _ := f.store.Get("bedroom"); got.Key != secretKey {
+			t.Errorf("stored key %q", got.Key)
+		}
+	})
+	t.Run("the code expires", func(t *testing.T) {
+		old := pinTTL
+		pinTTL = 10 * time.Millisecond
+		t.Cleanup(func() { pinTTL = old })
+		f := newFixture(t, bedroom)
+		f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+		deadline := time.Now().Add(5 * time.Second)
+		for !f.devices["bedroom"].session(0).isClosed() {
+			if time.Now().After(deadline) {
+				t.Fatal("the pairing did not end after pinTTL")
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		if r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "12345678"}); !strings.Contains(r.text, "not waiting") {
+			t.Errorf("a code after expiry = %q", r.text)
+		}
+	})
 }
 
 func TestRemoveAndRename(t *testing.T) {

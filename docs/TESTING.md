@@ -16,7 +16,11 @@ What the suites cover (no network beyond loopback, no TV):
   the directed broadcast of the TV's subnet picked from made-up interface lists (the TV's subnet, a full-tunnel VPN, a
   routed subnet, a /31, loopback).
 - `provider/lgwebos` — against a fake SSAP WebSocket server: register with a known key, a stale key → `ErrNotPaired`,
-  pairing PROMPT → `registered`, a declined prompt, a request error, the URI and payload of every command, `hello`
+  pairing PROMPT → `registered`, a declined prompt, pairing with a code (PIN: the code shown, `setPin`, `registered`
+  before or after its reply, a wrong code and then the right one, a wrong code that ends the pairing, a TV that shows
+  its OK prompt instead, a known key, `Close` and the session timeout), `MAC` from `getinfo` and `getStatus` (the
+  interface with the TV's address, the only connected one, the only address, a zero address, two addresses and no
+  status, none, not paired), a request error, the URI and payload of every command, `hello`
   without an id, an unreachable TV, a handshake redirect that is never followed (the other server gets no request),
   `IsOn` (power states `Active`/`Screen Off` → on, `Active Standby`/`Suspend` → off, `hello` decides without a key,
   with a stale key or when `getPowerState` fails, and it hangs up at once on a pairing prompt), `PowerOn` sending
@@ -28,11 +32,16 @@ What the suites cover (no network beyond loopback, no TV):
   search, the `ssdp:all` fallback filtered by SERVER, a LOCATION on a foreign host ignored, a description redirect that
   is never followed, unicast probe, deadline handling, filling in the TVs found concurrently within a deadline (with
   lookups that hang), the multicast interface picked from made-up interface lists (default route, VPN tunnel, the
-  TV's subnet, no default route); parsers for `arp -n` (macOS) and `/proc/net/arp` (Linux).
-- `internal/tools` — an in-memory MCP client: the 5 assistant and 5 admin tools with their `_meta` (audience,
+  TV's subnet, no default route); the ARP entry found in made-up routing-table messages (macOS: an incomplete entry
+  before the complete one, another host, a zero address), a read of the real table, MAC normalization and the
+  `/proc/net/arp` parser (Linux).
+- `internal/tools` — an in-memory MCP client: the 5 assistant and 7 admin tools with their `_meta` (audience,
   inventory role, timeouts) and annotations, every tool with fake TVs, picking a TV by id or name, error hints, the
   `tv_list` states (on, standby, ARP only, offline), that every successful result repeats its text as the structured
-  `message`, and that no result ever carries the pairing key.
+  `message`, and that no result ever carries the pairing key; `tv_add` without a MAC address; the TV's own MAC address
+  saved after pairing (and the one from `tv_add` kept when the TV does not say); pairing with a code: a code before
+  `tv_pair_code`, an empty, a wrong and then the right code, a new code replacing the old one, a pairing the TV ends,
+  no code shown, a TV that still knows the key, and the code expiring.
 - `cmd/homie-tv` — builds the binary and talks MCP to `homie-tv serve` over stdio, as the hub does.
 
 ## Live tests (LAN, read-only)

@@ -27,10 +27,15 @@ const instructions = "Controls the TVs at home: power, volume (0-100 %) and inpu
 // the power-state request.
 const stateProbe = 3 * time.Second
 
+// pinTTL is how long a pairing code from tv_pair_code can be entered with tv_enter_code; tests shorten it.
+var pinTTL = 2 * time.Minute
+
 // Device is what the tools need from one TV.
 type Device interface {
 	tv.TV
 	tv.Pairer
+	tv.PINPairer
+	tv.MACReader
 	// IsOn reports whether the TV is on; false with no error means it answers but is in standby. An error means it
 	// did not answer. It changes nothing on the TV.
 	IsOn(ctx context.Context) (bool, error)
@@ -73,7 +78,7 @@ func New(env Env, version string) *mcp.Server {
 	s := pluginkit.New(pluginkit.Plugin{
 		ID: "tv", Name: "homie-tv", Title: "TV", Version: version, Instructions: instructions,
 	})
-	h := &handlers{env: env}
+	h := &handlers{env: env, pins: map[string]*pending{}}
 
 	// Assistant tools.
 	mcp.AddTool(s, ru(pluginkit.Inventory(&mcp.Tool{
@@ -138,7 +143,7 @@ func New(env Env, version string) *mcp.Server {
 		Name:  "tv_add",
 		Title: "Add a TV",
 		Description: "Adds the LG webOS TV at an IPv4 address and reads its model and MAC address. " +
-			"The TV must be on. Pair it afterwards with tv_pair.",
+			"The TV must be on. Pair it afterwards with tv_pair or tv_pair_code.",
 		InputSchema: object(map[string]any{
 			"host": map[string]any{"type": "string", "description": "The TV's IPv4 address, e.g. 192.0.2.20."},
 			"name": map[string]any{"type": "string", "description": "What people call the TV, e.g. Living room TV."},
@@ -154,11 +159,35 @@ func New(env Env, version string) *mcp.Server {
 		Name:  "tv_pair",
 		Title: "Pair a TV",
 		Description: "Pairs with a TV that is on: the TV shows a prompt, and someone must press OK on the TV remote " +
-			"within 2 minutes. Tell the user to do that before calling.",
+			"within 2 minutes. Tell the user to do that before calling. Without a remote, use tv_pair_code.",
 		InputSchema: object(map[string]any{"tv": tvRequired}, "tv"),
 		Annotations: command(),
-	}, 3*time.Minute)), "Подключить телевизор", "На экране появится запрос — нажмите OK на пульте в течение 2 минут.",
+	}, 3*time.Minute)), "Подключить кнопкой OK",
+		"На экране появится запрос — нажмите OK на пульте в течение 2 минут. Нет пульта — «Подключить по коду».",
 		tvLabel), h.pair)
+	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
+		Name:  "tv_pair_code",
+		Title: "Pair a TV with a code",
+		Description: "Starts pairing without a remote: the TV, which must be on, shows a code on its screen. " +
+			"Then pass that code to tv_enter_code within 2 minutes.",
+		InputSchema: object(map[string]any{"tv": tvRequired}, "tv"),
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}), "Подключить по коду",
+		"Телевизор покажет код на экране. Введите его в «Ввести код с экрана» в течение 2 минут.",
+		tvLabel), h.pairCode)
+	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
+		Name:        "tv_enter_code",
+		Title:       "Enter a TV's pairing code",
+		Description: "Finishes pairing with a code: the code the TV shows on its screen after tv_pair_code.",
+		InputSchema: object(map[string]any{
+			"tv": tvRequired,
+			"code": map[string]any{
+				"type": "string", "minLength": 1, "description": "The code on the TV screen, e.g. 12345678.",
+			},
+		}, "tv", "code"),
+		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
+	}, time.Minute)), "Ввести код с экрана", "Код, который телевизор показал после «Подключить по коду».",
+		map[string]string{"tv": "Телевизор", "code": "Код с экрана"}), h.enterCode)
 	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:        "tv_remove",
 		Title:       "Remove a TV",
@@ -239,6 +268,10 @@ type (
 		TV   string `json:"tv"`
 		Name string `json:"name"`
 	}
+	codeArgs struct {
+		TV   string `json:"tv"`
+		Code string `json:"code"`
+	}
 )
 
 // Item is one entry of the inventory (tv_list).
@@ -275,6 +308,15 @@ func info(t store.TV) Info {
 type handlers struct {
 	env Env
 	mu  sync.Mutex // serializes the admin tools that change the store
+
+	pinMu sync.Mutex
+	pins  map[string]*pending // by TV id: the pairings with a code that wait for tv_enter_code
+}
+
+// pending is a pairing with a code that waits for its code.
+type pending struct {
+	s     tv.PINSession
+	timer *time.Timer // ends the pairing after pinTTL
 }
 
 type result = *mcp.CallToolResult
@@ -539,10 +581,7 @@ func (h *handlers) add(ctx context.Context, _ *mcp.CallToolRequest, in addArgs) 
 	if err != nil {
 		return failed("No LG webOS TV answered at %s. Turn the TV on, check the address and try again.", host)
 	}
-	if d.MAC == "" {
-		return failed("Could not read the MAC address of the TV at %s, so it could not be turned on later. "+
-			"Make sure it is on and on the same network as this computer, then try again.", host)
-	}
+	// Without a MAC address from the ARP table the TV is added all the same: it says its address when it pairs.
 	name := in.Name
 	if name == "" {
 		name = orDefault(strings.TrimSpace(strings.TrimPrefix(d.Name, "[LG]")), "TV")
@@ -560,8 +599,12 @@ func (h *handlers) add(ctx context.Context, _ *mcp.CallToolRequest, in addArgs) 
 	if err := h.env.Store.Add(t); err != nil {
 		return failed("Could not save the TV: %v.", err)
 	}
-	return done(fmt.Sprintf("Added %s (id %s) at %s. Pair it next: turn it on and run tv_pair.", t.Name, t.ID, t.Host),
-		map[string]any{"tv": info(t)})
+	text := fmt.Sprintf("Added %s (id %s) at %s. Pair it next: with tv_pair and the OK button on the remote, "+
+		"or with tv_pair_code and the code the TV shows.", t.Name, t.ID, t.Host)
+	if t.MAC == "" {
+		text += " Its MAC address, which turning it on needs, is read when it pairs."
+	}
+	return done(text, map[string]any{"tv": info(t)})
 }
 
 func freeID(tvs []store.TV, base string) string {
@@ -600,13 +643,120 @@ func (h *handlers) pair(ctx context.Context, req *mcp.CallToolRequest, in target
 		return failed("%s was not paired: nobody accepted the prompt on the TV (%v). Run tv_pair again and press "+
 			"OK on the TV remote when the prompt appears.", t.Name, err)
 	}
+	return h.savePairing(ctx, t, key)
+}
+
+// pairCode starts a pairing with a code: the TV shows the code, and the pairing waits for tv_enter_code for pinTTL.
+// A new code replaces the one before.
+func (h *handlers) pairCode(ctx context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
+	t, r := h.pick(in.TV)
+	if r != nil {
+		return r, nil, nil
+	}
+	d, err := h.env.Open(t)
+	if err != nil {
+		return failed("%s cannot be paired: %v.", t.Name, err)
+	}
+	h.pinMu.Lock()
+	defer h.pinMu.Unlock()
+	h.endPINLocked(t.ID)
+	key, s, err := d.StartPINPairing(ctx)
+	switch {
+	case errors.Is(err, tv.ErrUnreachable):
+		return failed("%s is off or not on the network. Turn it on, then run tv_pair_code again.", t.Name)
+	case err != nil:
+		return failed("%s could not show a pairing code (%v). Pair it with tv_pair and the OK button on the remote.",
+			t.Name, err)
+	case s == nil: // the TV still knew Homie: no code needed
+		return h.savePairing(ctx, t, key)
+	}
+	p := &pending{s: s}
+	p.timer = time.AfterFunc(pinTTL, func() {
+		h.pinMu.Lock()
+		defer h.pinMu.Unlock()
+		if h.pins[t.ID] == p {
+			h.endPINLocked(t.ID)
+		}
+	})
+	h.pins[t.ID] = p
+	return done(fmt.Sprintf("%s shows a pairing code now. Enter it with tv_enter_code within 2 minutes.", t.Name),
+		map[string]any{"tv": t.ID})
+}
+
+// enterCode finishes a pairing with a code. A code the TV turns down can be entered again while the pairing lasts.
+func (h *handlers) enterCode(ctx context.Context, _ *mcp.CallToolRequest, in codeArgs) (result, any, error) {
+	code := strings.Join(strings.Fields(in.Code), "")
+	if code == "" {
+		return failed("Enter the code the TV shows on its screen.")
+	}
+	t, r := h.pick(in.TV)
+	if r != nil {
+		return r, nil, nil
+	}
+	h.pinMu.Lock()
+	p := h.pins[t.ID]
+	h.pinMu.Unlock()
+	if p == nil {
+		return failed("%s is not waiting for a code. Run tv_pair_code first: the TV shows a new code.", t.Name)
+	}
+	key, err := p.s.Submit(ctx, code)
+	if errors.Is(err, tv.ErrWrongPIN) {
+		return failed("%s did not accept the code %s. Check the code on the TV screen and enter it again.", t.Name, code)
+	}
+	h.pinMu.Lock()
+	if h.pins[t.ID] == p {
+		h.endPINLocked(t.ID)
+	}
+	h.pinMu.Unlock()
+	if err != nil {
+		return failed("%s was not paired (%v). Run tv_pair_code again for a new code.", t.Name, err)
+	}
+	return h.savePairing(ctx, t, key)
+}
+
+// endPINLocked ends the pairing with a code of a TV, if one waits. The caller holds pinMu.
+func (h *handlers) endPINLocked(id string) {
+	if p := h.pins[id]; p != nil {
+		p.timer.Stop()
+		p.s.Close()
+		delete(h.pins, id)
+	}
+}
+
+// savePairing stores the key a TV issued, and the MAC address the TV reports for itself, which turning it on needs.
+// When the TV does not say, the address from tv_add stays.
+func (h *handlers) savePairing(ctx context.Context, t store.TV, key string) (result, any, error) {
+	mac := h.reportedMAC(ctx, t, key)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	t, err = h.env.Store.Update(t.ID, func(x *store.TV) { x.Key = key })
+	t, err := h.env.Store.Update(t.ID, func(x *store.TV) {
+		x.Key = key
+		if mac != "" {
+			x.MAC = mac
+		}
+	})
 	if err != nil {
 		return failed("%s accepted the pairing, but it could not be saved: %v.", t.Name, err)
 	}
-	return done(fmt.Sprintf("Paired with %s.", t.Name), map[string]any{"tv": info(t)})
+	text := fmt.Sprintf("Paired with %s.", t.Name)
+	if t.MAC == "" {
+		text += " It did not say its MAC address, so it cannot be turned on from standby yet; pair it again to retry."
+	}
+	return done(text, map[string]any{"tv": info(t)})
+}
+
+// reportedMAC asks the TV, paired with key, for its MAC address; "" when it cannot say.
+func (h *handlers) reportedMAC(ctx context.Context, t store.TV, key string) string {
+	t.Key = key
+	d, err := h.env.Open(t)
+	if err != nil {
+		return ""
+	}
+	mac, err := d.MAC(ctx)
+	if err != nil {
+		return ""
+	}
+	return mac
 }
 
 // progress tells the admin what a long call is doing, when it asked for progress. A lost report is no reason to fail

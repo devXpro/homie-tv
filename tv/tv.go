@@ -29,11 +29,36 @@ type Pairer interface {
 	Pair(ctx context.Context) (string, error)
 }
 
+// PINPairer is implemented by TVs that can also pair with a code shown on the TV screen, for when no remote is at
+// hand. StartPINPairing makes the TV show the code; the session's Submit sends the code the user read off the screen
+// and returns the credential, as Pair does. A TV that still knows the client shows no code: StartPINPairing then
+// returns the confirmed credential and no session.
+type PINPairer interface {
+	StartPINPairing(ctx context.Context) (key string, s PINSession, err error)
+}
+
+// PINSession is one pairing with a code in progress. It holds the connection the TV shows its code for; Close ends it
+// and may be called more than once.
+type PINSession interface {
+	Submit(ctx context.Context, pin string) (string, error)
+	Close()
+}
+
+// MACReader is implemented by TVs that report the MAC address of their network interface once paired, so that
+// turning them on does not depend on reading the computer's ARP table.
+type MACReader interface {
+	MAC(ctx context.Context) (string, error)
+}
+
 var (
 	// ErrNotPaired means the TV does not know this client: it was never paired or forgot the pairing.
 	ErrNotPaired = errors.New("tv is not paired")
 	// ErrUnreachable means the TV did not answer on the network: it is off, asleep or offline.
 	ErrUnreachable = errors.New("tv is not reachable")
+	// ErrWrongPIN means the TV did not accept the pairing code.
+	ErrWrongPIN = errors.New("the TV did not accept the code")
+	// ErrPairingEnded means the pairing with a code is over on the TV: it was closed, timed out or refused.
+	ErrPairingEnded = errors.New("the pairing on the TV has ended")
 )
 
 // Input is a TV source: InputTV or an HDMI port such as HDMI(2).

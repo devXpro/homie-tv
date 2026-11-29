@@ -7,9 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"os"
-	"os/exec"
-	"runtime"
 	"strings"
 	"time"
 )
@@ -18,8 +15,8 @@ import (
 var ErrNoMAC = errors.New("no ARP entry")
 
 // LookupMAC returns the MAC address of ip on the LAN. It sends one unicast datagram to
-// the discard port first, so the kernel resolves the address, then reads the ARP table
-// (`arp -n` on macOS, /proc/net/arp on Linux) for up to a second.
+// the discard port first, so the kernel resolves the address, then reads the kernel's ARP
+// table (readARP: a routing-table dump on macOS, /proc/net/arp on Linux) for up to a second.
 func LookupMAC(ctx context.Context, ip string) (string, error) {
 	addr := net.ParseIP(ip).To4()
 	if addr == nil {
@@ -64,44 +61,6 @@ func poke(ctx context.Context, ip net.IP) {
 	_ = c.Close()
 }
 
-func readARP(ctx context.Context, ip net.IP) (string, error) {
-	if runtime.GOOS == "linux" {
-		f, err := os.Open("/proc/net/arp")
-		if err != nil {
-			return "", fmt.Errorf("discovery: %w", err)
-		}
-		defer f.Close()
-		return parseProcARP(f, ip)
-	}
-	// A fixed path, not a PATH lookup; ip is a parsed IPv4 address, so the argument is a plain dotted quad.
-	out, err := exec.CommandContext(ctx, "/usr/sbin/arp", "-n", ip.String()).Output() //nolint:gosec // validated IP
-	if err != nil {
-		// arp exits non-zero when it has no entry on some systems.
-		if len(out) == 0 {
-			return "", fmt.Errorf("discovery: MAC of %s: %w", ip, ErrNoMAC)
-		}
-	}
-	return parseBSDARP(string(out), ip)
-}
-
-// parseBSDARP reads the output of `arp -n <ip>` on macOS and the BSDs:
-//
-//	? (192.0.2.66) at 02:00:00:00:00:01 on en0 ifscope [ethernet]
-//
-// macOS drops leading zeros in each octet ("0:1a:2:..."); the result is normalized.
-func parseBSDARP(out string, ip net.IP) (string, error) {
-	want := "(" + ip.String() + ")"
-	for line := range strings.Lines(out) {
-		f := strings.Fields(line)
-		for i := 0; i+2 < len(f); i++ {
-			if f[i] == want && f[i+1] == "at" {
-				return normalizeMAC(f[i+2], ip)
-			}
-		}
-	}
-	return "", fmt.Errorf("discovery: MAC of %s: %w", ip, ErrNoMAC)
-}
-
 // parseProcARP reads Linux /proc/net/arp:
 //
 //	IP address       HW type     Flags       HW address            Mask     Device
@@ -125,7 +84,7 @@ func parseProcARP(r io.Reader, ip net.IP) (string, error) {
 }
 
 // normalizeMAC returns mac as six lower-case two-digit octets, or ErrNoMAC for an
-// incomplete or zero entry.
+// incomplete or zero entry. It accepts octets without their leading zero ("0:1a:2:...").
 func normalizeMAC(mac string, ip net.IP) (string, error) {
 	parts := strings.Split(mac, ":")
 	if len(parts) != 6 {
@@ -137,10 +96,16 @@ func normalizeMAC(mac string, ip net.IP) (string, error) {
 		}
 	}
 	hw, err := net.ParseMAC(strings.Join(parts, ":"))
-	if err != nil || len(hw) != 6 {
+	if err != nil {
 		return "", fmt.Errorf("discovery: MAC of %s: %w", ip, ErrNoMAC)
 	}
-	if hw.String() == "00:00:00:00:00:00" || hw.String() == "ff:ff:ff:ff:ff:ff" {
+	return hardwareMAC(hw, ip)
+}
+
+// hardwareMAC returns hw as six lower-case two-digit octets, or ErrNoMAC unless it is a
+// usable Ethernet address (six bytes, neither all zeros nor broadcast).
+func hardwareMAC(hw net.HardwareAddr, ip net.IP) (string, error) {
+	if len(hw) != 6 || hw.String() == "00:00:00:00:00:00" || hw.String() == "ff:ff:ff:ff:ff:ff" {
 		return "", fmt.Errorf("discovery: MAC of %s: %w", ip, ErrNoMAC)
 	}
 	return hw.String(), nil

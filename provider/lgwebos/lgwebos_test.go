@@ -33,15 +33,32 @@ type fakeTV struct {
 	power      string // the getPowerState reply payload; empty: the firmware has no such service
 	asleep     atomic.Bool
 
+	// Pairing with a code.
+	pin             string // the code the TV shows
+	wrongPINEnds    bool   // a wrong code ends the pairing (an error on the registration) instead of a retry
+	registeredFirst bool   // "registered" comes before the reply to setPin
+	pinAsPrompt     bool   // the TV shows its OK prompt even when a code is asked for
+	// The connection manager's getinfo and getStatus reply payloads; empty: an error reply.
+	netInfo, netStatus string
+
 	hits     atomic.Int32  // HTTP requests, WebSocket handshakes included
 	requests chan message  // every request frame, in order
 	prompts  atomic.Int32  // how many times the pairing prompt was shown
+	codes    atomic.Int32  // how many times a pairing code was shown
 	hangups  chan struct{} // one per WebSocket connection the client closed
+}
+
+// connState is what the fake remembers about one connection.
+type connState struct {
+	pinRegister string // the id of the registration that waits for a code
 }
 
 func newFakeTV(t *testing.T) (*fakeTV, string) {
 	t.Helper()
-	f := &fakeTV{knownKey: "good-key", pairKey: "new-key", requests: make(chan message, 16), hangups: make(chan struct{}, 16)}
+	f := &fakeTV{
+		knownKey: "good-key", pairKey: "new-key", pin: "12345678",
+		requests: make(chan message, 16), hangups: make(chan struct{}, 16),
+	}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
 	return f, strings.TrimPrefix(srv.URL, "http://")
@@ -65,12 +82,13 @@ func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	ctx := r.Context()
+	var st connState
 	for {
 		var m message
 		if err := wsjson.Read(ctx, ws, &m); err != nil {
 			return
 		}
-		for _, reply := range f.reply(m) {
+		for _, reply := range f.reply(m, &st) {
 			if err := wsjson.Write(ctx, ws, reply); err != nil {
 				return
 			}
@@ -78,7 +96,7 @@ func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (f *fakeTV) reply(m message) []message {
+func (f *fakeTV) reply(m message, st *connState) []message {
 	switch m.Type {
 	case "hello":
 		// The real TV answers hello without an id.
@@ -86,13 +104,19 @@ func (f *fakeTV) reply(m message) []message {
 			`{"deviceOS":"webOS","deviceOSVersion":"4.1.0","deviceOSReleaseVersion":"3.9.3","pairingTypes":["PIN","PROMPT","COMBINED"]}`)}}
 	case "register":
 		var p registerPayload
-		if err := json.Unmarshal(m.Payload, &p); err != nil || p.PairingType != "PROMPT" || len(p.Manifest) == 0 {
+		if err := json.Unmarshal(m.Payload, &p); err != nil || (p.PairingType != "PROMPT" && p.PairingType != "PIN") ||
+			len(p.Manifest) == 0 {
 			return []message{{Type: "error", ID: m.ID, Error: "400 bad register payload"}}
 		}
 		// An unrelated frame with another id must be skipped by the client.
 		noise := message{Type: "response", ID: "other_9", Payload: json.RawMessage(`{}`)}
 		if p.ClientKey != "" && p.ClientKey == f.knownKey {
 			return []message{noise, {Type: "registered", ID: m.ID, Payload: json.RawMessage(`{"client-key":"` + p.ClientKey + `"}`)}}
+		}
+		if p.PairingType == "PIN" && !f.pinAsPrompt {
+			f.codes.Add(1)
+			st.pinRegister = m.ID
+			return []message{noise, {Type: "response", ID: m.ID, Payload: json.RawMessage(`{"pairingType":"PIN","returnValue":true}`)}}
 		}
 		f.prompts.Add(1)
 		prompt := message{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"pairingType":"PROMPT","returnValue":true}`)}
@@ -108,6 +132,17 @@ func (f *fakeTV) reply(m message) []message {
 		switch m.URI {
 		case "ssap://" + f.failURI:
 			return []message{{Type: "error", ID: m.ID, Error: "401 insufficient permissions", Payload: json.RawMessage(`{}`)}}
+		case "ssap://" + setPinURI:
+			return f.setPin(m, st)
+		case "ssap://" + netInfoURI, "ssap://" + netStatusURI:
+			payload := f.netInfo
+			if m.URI == "ssap://"+netStatusURI {
+				payload = f.netStatus
+			}
+			if payload == "" {
+				return []message{{Type: "error", ID: m.ID, Error: "404 no such service or method", Payload: json.RawMessage(`{}`)}}
+			}
+			return []message{{Type: "response", ID: m.ID, Payload: json.RawMessage(payload)}}
 		case "ssap://" + powerStateURI:
 			if f.power == "" {
 				return []message{{Type: "error", ID: m.ID, Error: "404 no such service or method", Payload: json.RawMessage(`{}`)}}
@@ -117,6 +152,32 @@ func (f *fakeTV) reply(m message) []message {
 		return []message{{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"returnValue":true}`)}}
 	}
 	return []message{{Type: "error", ID: m.ID, Error: "unknown type"}}
+}
+
+// setPin answers a code: the right one registers the waiting client, a wrong one is turned down or ends the pairing.
+func (f *fakeTV) setPin(m message, st *connState) []message {
+	if st.pinRegister == "" {
+		return []message{{Type: "error", ID: m.ID, Error: "500 no pairing in progress", Payload: json.RawMessage(`{}`)}}
+	}
+	var p struct {
+		Pin string `json:"pin"`
+	}
+	_ = json.Unmarshal(m.Payload, &p)
+	if p.Pin != f.pin {
+		if f.wrongPINEnds {
+			reg := st.pinRegister
+			st.pinRegister = ""
+			return []message{{Type: "error", ID: reg, Error: "409 pairing failed"}}
+		}
+		return []message{{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"returnValue":false,"errorText":"wrong pin"}`)}}
+	}
+	ok := message{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"returnValue":true}`)}
+	registered := message{Type: "registered", ID: st.pinRegister, Payload: json.RawMessage(`{"client-key":"` + f.pairKey + `"}`)}
+	st.pinRegister = ""
+	if f.registeredFirst {
+		return []message{registered, ok}
+	}
+	return []message{ok, registered}
 }
 
 func testTV(addr, key string) *TV {

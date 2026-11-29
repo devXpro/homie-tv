@@ -357,26 +357,28 @@ func TestMulticastIP(t *testing.T) {
 	}
 }
 
-func TestParseBSDARP(t *testing.T) {
+func TestNormalizeMAC(t *testing.T) {
 	ip := net.ParseIP("192.0.2.66")
 	tests := []struct {
-		out, want string
-		ok        bool
+		in, want string
+		ok       bool
 	}{
-		{"? (192.0.2.66) at 02:00:00:00:00:01 on en0 ifscope [ethernet]\n", "02:00:00:00:00:01", true},
-		{"? (192.0.2.66) at 0:1a:2:b:e1:f8 on en0 ifscope [ethernet]\n", "00:1a:02:0b:e1:f8", true},
-		{"? (192.0.2.66) at (incomplete) on en0 ifscope [ethernet]\n", "", false},
-		{"192.0.2.66 (192.0.2.66) -- no entry\n", "", false},
-		{"? (192.0.2.6) at 02:00:00:00:00:01 on en0\n", "", false},
+		{"02:00:00:00:00:01", "02:00:00:00:00:01", true},
+		{"0:1a:2:b:e1:f8", "00:1a:02:0b:e1:f8", true},
+		{"02:AB:00:00:00:01", "02:ab:00:00:00:01", true},
+		{"00:00:00:00:00:00", "", false},
+		{"ff:ff:ff:ff:ff:ff", "", false},
+		{"(incomplete)", "", false},
+		{"02:00:00:00:01", "", false},
 		{"", "", false},
 	}
 	for _, tt := range tests {
-		got, err := parseBSDARP(tt.out, ip)
+		got, err := normalizeMAC(tt.in, ip)
 		if tt.ok != (err == nil) || got != tt.want {
-			t.Errorf("parseBSDARP(%q) = %q, %v; want %q", tt.out, got, err, tt.want)
+			t.Errorf("normalizeMAC(%q) = %q, %v; want %q", tt.in, got, err, tt.want)
 		}
 		if err != nil && !errors.Is(err, ErrNoMAC) {
-			t.Errorf("parseBSDARP(%q) error %v is not ErrNoMAC", tt.out, err)
+			t.Errorf("normalizeMAC(%q) error %v is not ErrNoMAC", tt.in, err)
 		}
 	}
 }

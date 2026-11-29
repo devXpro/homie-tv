@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -26,11 +28,19 @@ const (
 	liveTVApp = "com.webos.app.livetv"
 	// powerStateURI reports the power state, e.g. "Active" or "Active Standby"; it needs a registered connection.
 	powerStateURI = "com.webos.service.tvpower/power/getPowerState"
+	// setPinURI sends the code the TV shows during a pairing with a code.
+	setPinURI = "pairing/setPin"
+	// netInfoURI lists the MAC address of each network interface; netStatusURI tells which one is connected, with
+	// its IP address. Both need READ_NETWORK_STATE.
+	netInfoURI   = "com.webos.service.connectionmanager/getinfo"
+	netStatusURI = "com.webos.service.connectionmanager/getStatus"
 )
 
 var (
-	_ tv.TV     = (*TV)(nil)
-	_ tv.Pairer = (*TV)(nil)
+	_ tv.TV        = (*TV)(nil)
+	_ tv.Pairer    = (*TV)(nil)
+	_ tv.PINPairer = (*TV)(nil)
+	_ tv.MACReader = (*TV)(nil)
 )
 
 // TV is one LG webOS television. Every call opens its own connection, so a TV is safe
@@ -193,6 +203,262 @@ func (t *TV) Pair(ctx context.Context) (string, error) {
 	return c.register(ctx, t.key, true)
 }
 
+// StartPINPairing asks the TV to pair with a code instead of the prompt: the TV shows a code on its screen, and the
+// session's Submit sends the code the user read off it. A key the TV still knows needs no code: StartPINPairing then
+// returns it and no session. The session keeps the connection open until Submit pairs, the TV ends the pairing,
+// pairTimeout passes or Close is called.
+func (t *TV) StartPINPairing(ctx context.Context) (string, tv.PINSession, error) {
+	start, stop := context.WithTimeout(ctx, t.commandTimeout)
+	defer stop()
+	c, err := dial(start, t.addr)
+	if err != nil {
+		return "", nil, err
+	}
+	id, err := c.send(start, "register", "", registerPayload{
+		PairingType: "PIN",
+		ClientKey:   t.key,
+		Manifest:    json.RawMessage(manifest),
+	})
+	if err != nil {
+		c.close()
+		return "", nil, err
+	}
+	// The session outlives the call that starts it: its own deadline, not ctx, ends it.
+	life, cancel := context.WithTimeout(context.Background(), t.pairTimeout)
+	s := &pinSession{c: c, registerID: id, timeout: t.commandTimeout, frames: make(chan message, 8), cancel: cancel}
+	go s.read(life)
+	for {
+		m, err := s.next(start)
+		if err != nil {
+			s.Close()
+			return "", nil, err
+		}
+		if m.ID != id {
+			continue
+		}
+		switch m.Type {
+		case "registered":
+			s.Close()
+			key, err := registeredKey(m, t.key)
+			return key, nil, err
+		case "response":
+			var p struct {
+				PairingType string `json:"pairingType"`
+			}
+			if err := json.Unmarshal(m.Payload, &p); err == nil && p.PairingType == "PROMPT" {
+				s.Close()
+				return "", nil, errors.New("lgwebos: the TV shows its OK prompt instead of a code")
+			}
+			return "", s, nil // the code is on the screen
+		case "error":
+			s.Close()
+			return "", nil, fmt.Errorf("lgwebos: pairing with a code refused: %s", m.Error)
+		default:
+			s.Close()
+			return "", nil, fmt.Errorf("lgwebos: unexpected %q reply to register", m.Type)
+		}
+	}
+}
+
+// pinSession is a pairing with a code in progress: the registration waits on its connection until the code arrives.
+type pinSession struct {
+	c          *conn
+	registerID string
+	timeout    time.Duration // for one Submit
+	frames     chan message  // what the TV sends, read all the time so the connection stays served
+	cancel     context.CancelFunc
+
+	mu   sync.Mutex // one Submit at a time
+	once sync.Once  // for Close
+}
+
+// read passes every frame on until the connection or the session ends, then hangs up.
+func (s *pinSession) read(ctx context.Context) {
+	defer s.Close()
+	defer close(s.frames)
+	for {
+		var m message
+		if err := wsjson.Read(ctx, s.c.ws, &m); err != nil {
+			return
+		}
+		select {
+		case s.frames <- m:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// next returns the next frame from the TV.
+func (s *pinSession) next(ctx context.Context) (message, error) {
+	select {
+	case m, ok := <-s.frames:
+		if !ok {
+			return message{}, fmt.Errorf("lgwebos: the connection is closed: %w", tv.ErrPairingEnded)
+		}
+		return m, nil
+	case <-ctx.Done():
+		return message{}, fmt.Errorf("lgwebos: no answer from the TV: %w", ctx.Err())
+	}
+}
+
+// Submit sends the code and returns the key the TV issues for it. A code the TV turns down is tv.ErrWrongPIN, and the
+// session goes on; when the TV ends the pairing instead, the error is tv.ErrPairingEnded.
+func (s *pinSession) Submit(ctx context.Context, pin string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	id, err := s.c.send(ctx, "request", "ssap://"+setPinURI, map[string]string{"pin": pin})
+	if err != nil {
+		return "", fmt.Errorf("%w (%w)", err, tv.ErrPairingEnded)
+	}
+	for {
+		m, err := s.next(ctx)
+		if err != nil {
+			return "", err
+		}
+		switch {
+		case m.ID == s.registerID && m.Type == "registered":
+			s.Close()
+			return registeredKey(m, "")
+		case m.ID == s.registerID && m.Type == "error":
+			s.Close()
+			return "", fmt.Errorf("lgwebos: %w: %s", tv.ErrPairingEnded, m.Error)
+		case m.ID == id && m.Type == "error":
+			return "", fmt.Errorf("lgwebos: %w: %s", tv.ErrWrongPIN, m.Error)
+		case m.ID == id && m.Type == "response":
+			var r struct {
+				ReturnValue bool `json:"returnValue"`
+			}
+			if err := json.Unmarshal(m.Payload, &r); err != nil || !r.ReturnValue {
+				return "", fmt.Errorf("lgwebos: %w: %s", tv.ErrWrongPIN, m.Payload)
+			}
+			// Accepted: the key comes as "registered" on the registration.
+		}
+	}
+}
+
+// Close ends the session and hangs up.
+func (s *pinSession) Close() {
+	s.once.Do(func() {
+		s.cancel()
+		s.c.close()
+	})
+}
+
+// registeredKey is the client key of a "registered" reply; key is the one the client sent, which the TV may confirm
+// without repeating it.
+func registeredKey(m message, key string) (string, error) {
+	var p struct {
+		Key string `json:"client-key"`
+	}
+	if err := json.Unmarshal(m.Payload, &p); err != nil {
+		return "", fmt.Errorf("lgwebos: registered reply: %w", err)
+	}
+	if p.Key == "" {
+		p.Key = key
+	}
+	if p.Key == "" {
+		return "", errors.New("lgwebos: the TV registered the client but sent no client key")
+	}
+	return p.Key, nil
+}
+
+// netInfo is the reply of connectionmanager/getinfo: the MAC address of each interface the TV has.
+type netInfo struct {
+	Wired struct {
+		MAC string `json:"macAddress"`
+	} `json:"wiredInfo"`
+	WiFi struct {
+		MAC string `json:"macAddress"`
+	} `json:"wifiInfo"`
+}
+
+// netStatus is the part of connectionmanager/getStatus that tells which interface is up.
+type netStatus struct {
+	Wired netLink `json:"wired"`
+	WiFi  netLink `json:"wifi"`
+}
+
+type netLink struct {
+	State string `json:"state"` // "connected" or "disconnected"
+	IP    string `json:"ipAddress"`
+}
+
+// MAC asks the paired TV for the MAC address Wake-on-LAN must use: the one of the interface it is on.
+func (t *TV) MAC(ctx context.Context) (string, error) {
+	if t.key == "" {
+		return "", fmt.Errorf("lgwebos: %w", tv.ErrNotPaired)
+	}
+	ctx, cancel := context.WithTimeout(ctx, t.commandTimeout)
+	defer cancel()
+	c, err := dial(ctx, t.addr)
+	if err != nil {
+		return "", err
+	}
+	defer c.close()
+	if _, err := c.register(ctx, t.key, false); err != nil {
+		return "", err
+	}
+	raw, err := c.request(ctx, netInfoURI, nil)
+	if err != nil {
+		return "", err
+	}
+	var info netInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", fmt.Errorf("lgwebos: %s reply: %w", netInfoURI, err)
+	}
+	var st *netStatus
+	if raw, err := c.request(ctx, netStatusURI, nil); err == nil {
+		var s netStatus
+		if json.Unmarshal(raw, &s) == nil {
+			st = &s
+		}
+	}
+	host, _, _ := net.SplitHostPort(t.addr) // New always joins a port
+	return pickMAC(info, st, host)
+}
+
+// pickMAC chooses between the wired and the Wi-Fi address: the interface that has the TV's IP address, else the only
+// connected one, else the only one the TV has. st is nil when the TV did not say which interface is up.
+func pickMAC(info netInfo, st *netStatus, host string) (string, error) {
+	wired, wifi := cleanMAC(info.Wired.MAC), cleanMAC(info.WiFi.MAC)
+	if st != nil {
+		switch {
+		case wired != "" && st.Wired.IP != "" && st.Wired.IP == host:
+			return wired, nil
+		case wifi != "" && st.WiFi.IP != "" && st.WiFi.IP == host:
+			return wifi, nil
+		}
+		wiredUp, wifiUp := st.Wired.State == "connected", st.WiFi.State == "connected"
+		switch {
+		case wiredUp && !wifiUp && wired != "":
+			return wired, nil
+		case wifiUp && !wiredUp && wifi != "":
+			return wifi, nil
+		}
+	}
+	switch {
+	case wired != "" && wifi == "":
+		return wired, nil
+	case wifi != "" && wired == "":
+		return wifi, nil
+	case wired == "":
+		return "", errors.New("lgwebos: the TV reported no MAC address")
+	}
+	return "", errors.New("lgwebos: the TV has a wired and a Wi-Fi address and did not say which one it is on")
+}
+
+// cleanMAC returns s as six lower-case two-digit octets, or "" unless it is a usable Ethernet address.
+func cleanMAC(s string) string {
+	hw, err := net.ParseMAC(strings.TrimSpace(s))
+	if err != nil || len(hw) != 6 || hw.String() == "00:00:00:00:00:00" || hw.String() == "ff:ff:ff:ff:ff:ff" {
+		return ""
+	}
+	return hw.String()
+}
+
 // do runs one SSAP request on a fresh, registered connection.
 func (t *TV) do(ctx context.Context, uri string, payload any) error {
 	if t.key == "" {
@@ -345,19 +611,7 @@ func (c *conn) register(ctx context.Context, key string, prompt bool) (string, e
 		}
 		switch m.Type {
 		case "registered":
-			var p struct {
-				Key string `json:"client-key"`
-			}
-			if err := json.Unmarshal(m.Payload, &p); err != nil {
-				return "", fmt.Errorf("lgwebos: registered reply: %w", err)
-			}
-			if p.Key == "" {
-				p.Key = key
-			}
-			if p.Key == "" {
-				return "", errors.New("lgwebos: the TV registered the client but sent no client key")
-			}
-			return p.Key, nil
+			return registeredKey(m, key)
 		case "response":
 			// The TV is showing the pairing prompt.
 			if !prompt {
