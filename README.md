@@ -107,16 +107,7 @@ make lint        # golangci-lint v2, see .golangci.yml
 make test-live   # read-only checks against the real LAN: SSDP search and webOS hello
 ```
 
-`go.mod` has `replace github.com/devXpro/homie => ../homie`, so `pluginkit` comes from a sibling checkout of
-homie:
-
-```sh
-git clone https://github.com/devXpro/homie.git
-git clone https://github.com/devXpro/homie-tv.git
-make -C homie-tv test
-```
-
-This is for development only and goes away once homie publishes a tagged `pluginkit`. Test suites:
+`pluginkit` comes from the tagged Homie release in `go.mod` (`github.com/devXpro/homie v0.2.0`). Test suites:
 [docs/TESTING.md](docs/TESTING.md). How plugins work, and how to write one:
 [Homie: Writing a plugin](https://github.com/devXpro/homie/blob/main/docs/PLUGINS.md).
 

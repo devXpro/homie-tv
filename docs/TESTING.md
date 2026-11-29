@@ -7,8 +7,6 @@ make test   # go test -race ./...
 make lint   # golangci-lint run ./...  (golangci-lint v2.12.2 built with go1.26)
 ```
 
-`go.mod` replaces `github.com/devXpro/homie` with `../homie`, so a homie checkout must sit next to this repo.
-
 What the suites cover (no network beyond loopback, no TV):
 
 - `tv` — input parsing (`tv`, `hdmi1`..`hdmi4` and spoken variants).

@@ -15,24 +15,14 @@ jobs:
       # Full history and tags: GoReleaser derives the version from the tag and builds the changelog from commits.
       - uses: actions/checkout@v4
         with:
-          path: homie-tv
           fetch-depth: 0
-      # go.mod has `replace github.com/devXpro/homie => ../homie` (pluginkit), so homie is checked out as a
-      # sibling. Set the repository variable HOMIE_REF to a homie tag to pin it; the default is main.
-      - uses: actions/checkout@v4
-        with:
-          repository: devXpro/homie
-          ref: ${{ vars.HOMIE_REF || 'main' }}
-          path: homie
       # setup-go v6 installs the go.mod toolchain directive (a patched go1.26.x), not the bare go line.
       - uses: actions/setup-go@v6
         with:
-          go-version-file: homie-tv/go.mod
-          cache-dependency-path: homie-tv/go.sum
+          go-version-file: go.mod
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: "~> v2.20"
           args: release --clean
-          workdir: homie-tv
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

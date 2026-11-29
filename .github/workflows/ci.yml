@@ -14,41 +14,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: homie-tv
-      # go.mod replaces github.com/devXpro/homie with ../homie until homie publishes a tag.
-      - uses: actions/checkout@v4
-        with:
-          repository: devXpro/homie
-          path: homie
       # setup-go v6 installs the go.mod toolchain directive (a patched go1.26.x), not the bare go line.
       - uses: actions/setup-go@v6
         with:
-          go-version-file: homie-tv/go.mod
-          cache-dependency-path: homie-tv/go.sum
+          go-version-file: go.mod
       - run: go version
-        working-directory: homie-tv
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
-        working-directory: homie-tv
 
   go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: homie-tv
-      # go.mod replaces github.com/devXpro/homie with ../homie until homie publishes a tag.
-      - uses: actions/checkout@v4
-        with:
-          repository: devXpro/homie
-          path: homie
       - uses: actions/setup-go@v6
         with:
-          go-version-file: homie-tv/go.mod
-          cache-dependency-path: homie-tv/go.sum
+          go-version-file: go.mod
       - uses: golangci/golangci-lint-action@v8
         with:
           version: v2.12.2
-          working-directory: homie-tv
       - run: go test -race ./...
-        working-directory: homie-tv
