@@ -602,9 +602,23 @@ func TestPair(t *testing.T) {
 		t.Errorf("stored MAC %q, want the TV's own", got.MAC)
 	}
 
-	// No MAC address at all: paired, with a warning.
+	// Both of the TV's addresses: the one from tv_add tells which interface it is on; without it, both are kept.
+	f = newFixture(t, unpaired)
+	f.devices["bedroom"].mac = "02:00:00:00:00:0a," + bedroom.MAC
+	f.call(t, "tv_pair", map[string]any{"tv": "bedroom"})
+	if got, _ := f.store.Get("bedroom"); got.MAC != bedroom.MAC {
+		t.Errorf("stored MAC %q, want the one from tv_add", got.MAC)
+	}
 	noMAC := bedroom
 	noMAC.MAC = ""
+	f = newFixture(t, noMAC)
+	f.devices["bedroom"].mac = "02:00:00:00:00:0a,02:00:00:00:00:0b"
+	f.call(t, "tv_pair", map[string]any{"tv": "bedroom"})
+	if got, _ := f.store.Get("bedroom"); got.MAC != "02:00:00:00:00:0a,02:00:00:00:00:0b" {
+		t.Errorf("stored MAC %q, want both", got.MAC)
+	}
+
+	// No MAC address at all: paired, with a warning.
 	f = newFixture(t, noMAC)
 	if r := f.call(t, "tv_pair", map[string]any{"tv": "bedroom"}); r.isError || !strings.Contains(r.text, "did not say its MAC") {
 		t.Errorf("pair without a MAC = %v %q", r.isError, r.text)

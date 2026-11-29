@@ -23,8 +23,9 @@ With the TV switched on:
    whose SERVER header names webOS).
 2. `tv_add(host)` reads the name and model from the TV's UPnP description and the MAC address from the ARP table. The
    plugin reads the kernel's table itself (on macOS a routing-table dump, as `arp` does) instead of running `arp`: an
-   `arp` started by a background program was seen to get no entries at all from macOS's local network privacy. A TV
-   whose address is not in the table is added all the same; it says its MAC address when it pairs.
+   `arp` the plugin started was seen to get no entries at all from macOS's local network privacy. Under `homed` on
+   macOS even the plugin's own read can come back empty. A TV whose address is not in the table is added all the
+   same; it says its MAC address when it pairs.
 3. Pair it, one of two ways. The TV issues a client key; the plugin keeps it in `tvs.json`.
    - `tv_pair(tv)` — the TV shows a prompt; press **OK** on the remote within 2 minutes.
    - Without a remote: `tv_pair_code(tv)` registers with pairing type `PIN`, so the TV shows a code on its screen;
@@ -33,7 +34,9 @@ With the TV switched on:
      starts over with a new code.
 4. Once paired, the plugin asks the TV for its MAC address (`ssap://com.webos.service.connectionmanager/getinfo`,
    with `getStatus` to tell the wired interface from Wi-Fi) and keeps it for Wake-on-LAN, in place of the one from
-   the ARP table.
+   the ARP table. webOS 3.5 lists both addresses but has no `getStatus` over SSAP (404): then the address from the
+   ARP table picks the interface, and without it the plugin keeps both and `tv_power_on` wakes both; the interface
+   not in use ignores its packet.
 
 The pairing prompt lists the permissions of the "LG Remote App" manifest (copied from home-assistant-libs/aiowebostv),
 because that signed manifest is the one older firmware accepts.

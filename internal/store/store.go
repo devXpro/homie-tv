@@ -25,7 +25,7 @@ type TV struct {
 	Name   string `json:"name"`   // what people call it, e.g. "Living room TV"
 	Family string `json:"family"` // FamilyLGWebOS
 	Host   string `json:"host"`   // IP address on the LAN
-	MAC    string `json:"mac"`    // for Wake-on-LAN
+	MAC    string `json:"mac"`    // for Wake-on-LAN; two addresses, comma-separated, when the TV did not say which interface it is on
 	Model  string `json:"model"`  // e.g. "49XX0000-ZZ"
 	Key    string `json:"key"`    // the pairing credential the TV issued; secret
 }

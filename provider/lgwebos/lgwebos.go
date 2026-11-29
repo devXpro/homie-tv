@@ -59,7 +59,8 @@ type TV struct {
 }
 
 // New returns a TV at host (IP or hostname; host:port overrides port 3000). mac is needed
-// only by PowerOn; key is the client key from an earlier Pair, empty if not paired yet.
+// only by PowerOn, and may hold two addresses, comma-separated (see MAC); key is the client
+// key from an earlier Pair, empty if not paired yet.
 func New(host, mac, key string) *TV {
 	addr := host
 	if _, _, err := net.SplitHostPort(host); err != nil {
@@ -124,8 +125,8 @@ func (t *TV) IsOn(ctx context.Context) (bool, error) {
 }
 
 // PowerOn sends Wake-on-LAN packets until the TV answers on the SSAP port. They go to the
-// limited broadcast and to the directed broadcast of the TV's subnet (see wol.Addrs).
-// The TV must have "Mobile TV On → Turn on via Wi-Fi" enabled.
+// limited broadcast and to the directed broadcast of the TV's subnet (see wol.Addrs), for
+// every address in mac. The TV must have "Mobile TV On → Turn on via Wi-Fi" enabled.
 func (t *TV) PowerOn(ctx context.Context) error {
 	if t.mac == "" {
 		return errors.New("lgwebos: no MAC address configured, cannot wake the TV")
@@ -137,7 +138,7 @@ func (t *TV) PowerOn(ctx context.Context) error {
 	retry := time.NewTicker(t.retryEvery)
 	defer retry.Stop()
 	for {
-		if err := wol.Send(ctx, t.mac, to...); err != nil {
+		if err := t.wake(ctx, to); err != nil {
 			// The dial can see the deadline pass before ctx reports it.
 			if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
 				return t.notAwake(ctx)
@@ -153,6 +154,17 @@ func (t *TV) PowerOn(ctx context.Context) error {
 		case <-retry.C:
 		}
 	}
+}
+
+// wake sends one round of magic packets: one per address in mac, which holds two, comma-separated, when the TV has a
+// wired and a Wi-Fi interface and did not say which one it is on.
+func (t *TV) wake(ctx context.Context, to []string) error {
+	for mac := range strings.SplitSeq(t.mac, ",") {
+		if err := wol.Send(ctx, strings.TrimSpace(mac), to...); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *TV) notAwake(ctx context.Context) error {
@@ -386,7 +398,9 @@ type netLink struct {
 	IP    string `json:"ipAddress"`
 }
 
-// MAC asks the paired TV for the MAC address Wake-on-LAN must use: the one of the interface it is on.
+// MAC asks the paired TV for the MAC address Wake-on-LAN must use: the one of the interface it is on. A TV with a
+// wired and a Wi-Fi interface that does not say which one it is on (webOS 3.5 has no getStatus over SSAP) gets both,
+// comma-separated: PowerOn wakes both, and the one not in use ignores its packet.
 func (t *TV) MAC(ctx context.Context) (string, error) {
 	if t.key == "" {
 		return "", fmt.Errorf("lgwebos: %w", tv.ErrNotPaired)
@@ -421,7 +435,8 @@ func (t *TV) MAC(ctx context.Context) (string, error) {
 }
 
 // pickMAC chooses between the wired and the Wi-Fi address: the interface that has the TV's IP address, else the only
-// connected one, else the only one the TV has. st is nil when the TV did not say which interface is up.
+// connected one, else the only one the TV has, else both (wired first). st is nil when the TV did not say which
+// interface is up.
 func pickMAC(info netInfo, st *netStatus, host string) (string, error) {
 	wired, wifi := cleanMAC(info.Wired.MAC), cleanMAC(info.WiFi.MAC)
 	if st != nil {
@@ -447,7 +462,7 @@ func pickMAC(info netInfo, st *netStatus, host string) (string, error) {
 	case wired == "":
 		return "", errors.New("lgwebos: the TV reported no MAC address")
 	}
-	return "", errors.New("lgwebos: the TV has a wired and a Wi-Fi address and did not say which one it is on")
+	return wired + "," + wifi, nil
 }
 
 // cleanMAC returns s as six lower-case two-digit octets, or "" unless it is a usable Ethernet address.

@@ -9,9 +9,9 @@ import (
 	"golang.org/x/net/route"
 )
 
-// readARP reads the ARP entries of the kernel's routing table itself, as arp(8) does, instead of running arp. On
-// macOS an arp that a background program starts was seen to get no entries at all from the kernel (local network
-// privacy), while the program's own read of the same table has them.
+// readARP reads the ARP entries of the kernel's routing table itself, as arp(8) does, instead of running arp: on
+// macOS an arp that a program starts was seen to get no entries at all (local network privacy) where the program's
+// own read had them. Under homed even this read can come back empty; the TV then says its MAC address when it pairs.
 func readARP(_ context.Context, ip net.IP) (string, error) {
 	rib, err := route.FetchRIB(syscall.AF_INET, route.RIBType(syscall.NET_RT_FLAGS), syscall.RTF_LLINFO)
 	if err != nil {

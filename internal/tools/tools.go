@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -724,9 +725,13 @@ func (h *handlers) endPINLocked(id string) {
 }
 
 // savePairing stores the key a TV issued, and the MAC address the TV reports for itself, which turning it on needs.
-// When the TV does not say, the address from tv_add stays.
+// When the TV does not say, the address from tv_add stays; when it gives both of its addresses, the one from tv_add
+// tells which interface it is on.
 func (h *handlers) savePairing(ctx context.Context, t store.TV, key string) (result, any, error) {
 	mac := h.reportedMAC(ctx, t, key)
+	if t.MAC != "" && slices.Contains(strings.Split(mac, ","), t.MAC) {
+		mac = t.MAC
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	t, err := h.env.Store.Update(t.ID, func(x *store.TV) {

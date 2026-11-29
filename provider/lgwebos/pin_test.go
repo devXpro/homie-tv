@@ -122,6 +122,19 @@ func TestPINSessionEnds(t *testing.T) {
 	})
 }
 
+// TestPowerOnWakesBoth: with two addresses stored, the TV wakes on the second one too.
+func TestPowerOnWakesBoth(t *testing.T) {
+	f, addr := newFakeTV(t)
+	f.asleep.Store(true)
+	d := testTV(addr, "")
+	d.mac = "02:00:00:00:00:0a, " + testMAC
+	listener := wolListener(t, func() { f.asleep.Store(false) }) // answers only testMAC's packet
+	d.wakeTo = func(string) []string { return []string{listener} }
+	if err := d.PowerOn(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMAC(t *testing.T) {
 	const (
 		wired = `{"returnValue":true,"wiredInfo":{"macAddress":"02:00:00:00:00:0a"}}`
@@ -138,7 +151,7 @@ func TestMAC(t *testing.T) {
 			`{"returnValue":true,"wired":{"state":"connected"},"wifi":{"state":"disconnected"}}`, "02:00:00:00:00:0a"},
 		{"the only address, no status", wired, "", "02:00:00:00:00:0a"},
 		{"a zero address does not count", wifi, "", "02:00:00:00:00:0b"},
-		{"two addresses, no status", both, "", ""},
+		{"two addresses, no status: both", both, "", "02:00:00:00:00:0a,02:00:00:00:00:0b"},
 		{"no address", `{"returnValue":true}`, "", ""},
 		{"no getinfo", "", "", ""},
 	}

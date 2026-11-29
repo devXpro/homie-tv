@@ -20,7 +20,8 @@ What the suites cover (no network beyond loopback, no TV):
   before or after its reply, a wrong code and then the right one, a wrong code that ends the pairing, a TV that shows
   its OK prompt instead, a known key, `Close` and the session timeout), `MAC` from `getinfo` and `getStatus` (the
   interface with the TV's address, the only connected one, the only address, a zero address, two addresses and no
-  status, none, not paired), a request error, the URI and payload of every command, `hello`
+  status → both, none, not paired), `PowerOn` waking a TV on the second of two addresses, a request error, the URI
+  and payload of every command, `hello`
   without an id, an unreachable TV, a handshake redirect that is never followed (the other server gets no request),
   `IsOn` (power states `Active`/`Screen Off` → on, `Active Standby`/`Suspend` → off, `hello` decides without a key,
   with a stale key or when `getPowerState` fails, and it hangs up at once on a pairing prompt), `PowerOn` sending
@@ -39,7 +40,8 @@ What the suites cover (no network beyond loopback, no TV):
   inventory role, timeouts) and annotations, every tool with fake TVs, picking a TV by id or name, error hints, the
   `tv_list` states (on, standby, ARP only, offline), that every successful result repeats its text as the structured
   `message`, and that no result ever carries the pairing key; `tv_add` without a MAC address; the TV's own MAC address
-  saved after pairing (and the one from `tv_add` kept when the TV does not say); pairing with a code: a code before
+  saved after pairing (the one from `tv_add` kept when the TV does not say, and picking one of the two addresses the
+  TV gives, else both kept); pairing with a code: a code before
   `tv_pair_code`, an empty, a wrong and then the right code, a new code replacing the old one, a pairing the TV ends,
   no code shown, a TV that still knows the key, and the code expiring.
 - `cmd/homie-tv` — builds the binary and talks MCP to `homie-tv serve` over stdio, as the hub does.
