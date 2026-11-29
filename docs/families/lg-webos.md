@@ -38,7 +38,7 @@ as `utun` on macOS), and then the first interface with a private (RFC 1918) addr
 
 | Tool | SSAP request |
 |---|---|
-| `tv_power_on` | no SSAP: Wake-on-LAN magic packets to `255.255.255.255:9` and to the directed broadcast of the TV's subnet (e.g. `192.168.71.255:9` on a /22), repeated every 2 s until `hello` answers (40 s) |
+| `tv_power_on` | no SSAP: Wake-on-LAN magic packets to `255.255.255.255:9` and to the directed broadcast of the TV's subnet (e.g. `192.0.2.255:9` on a /24), repeated every 2 s until `hello` answers (40 s) |
 | `tv_power_off` | `ssap://system/turnOff` |
 | `tv_set_volume` | `ssap://audio/setVolume` `{"volume": n}` (webOS already uses 0-100) |
 | `tv_set_input` hdmiN | `ssap://tv/switchInput` `{"inputId": "HDMI_N"}` |
@@ -88,4 +88,4 @@ keeps failing, or the TV has a new address, remove it with `tv_remove` and set i
 
 ## Tested
 
-LG 49UJ634V-ZD (2017), webOS 3.9.3, over Wi-Fi: SSAP on `ws://:3000`, pairing types PIN, PROMPT and COMBINED.
+An LG webOS 3.x TV (2017), webOS 3.9.3, over Wi-Fi: SSAP on `ws://:3000`, pairing types PIN, PROMPT and COMBINED.

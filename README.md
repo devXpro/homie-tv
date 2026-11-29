@@ -13,14 +13,14 @@
 </p>
 
 The TV plugin for [Homie](https://github.com/devXpro/homie). Say *"turn on the TV"*, *"volume twenty"* or
-*"switch to HDMI 2"* to ChatGPT, and your LG TV does it. The hub starts homie-tv and speaks MCP to it over stdio; homie-tv
+*"switch to HDMI 2"* to ChatGPT or Claude, and your LG TV does it. The hub starts homie-tv and speaks MCP to it over stdio; homie-tv
 talks to the TV on your home network — no LG account, no cloud.
 
 ## Supported TVs
 
 | Family | How | Status |
 |---|---|---|
-| **LG webOS** | the local "second screen" API (SSAP) on `ws://<tv>:3000`, Wake-on-LAN for power on | ✅ tested: **LG 49UJ634V-ZD** (2017), webOS 3.9.3, over Wi-Fi |
+| **LG webOS** | the local "second screen" API (SSAP) on `ws://<tv>:3000`, Wake-on-LAN for power on | ✅ tested: an **LG webOS 3.x TV** (2017), webOS 3.9.3, over Wi-Fi |
 | LG webOS on newer firmware (roughly 2020+) | needs `wss://<tv>:3001` | ⏳ not yet |
 
 Other webOS models of the same generation are likely to work; please report yours.
@@ -39,15 +39,15 @@ Why each one matters, the limits, and what to do when a TV does not wake: [docs/
 
 ## Install
 
-In the Homie admin (`https://<your domain>/admin`):
+In the Homie admin (`https://<your host>/`):
 
 1. **Devices → Add devices** → the TV module under *Recommended* → **Install**.
 2. Switch the TV on. Open **TVs** → **Find TVs**.
 3. **Add a TV** with its IP address and a name people will say: *Living room TV*.
 4. Tap the TV → **Pair a TV**, and press **OK** on the remote within two minutes.
-5. **What it does in ChatGPT → Turn TV on → Try without ChatGPT.**
+5. **What it does → Turn TV on → Try without an assistant.**
 
-Then republish your ChatGPT Site settings so ChatGPT sees the new tools
+Then start a new chat in ChatGPT or Claude so the assistant sees the new tools
 ([how](https://github.com/devXpro/homie/blob/main/docs/USING.md#when-tools-change)).
 
 A local build instead of a release:
@@ -58,7 +58,7 @@ homed plugin add --id tv -- /path/to/homie-tv serve
 
 ## Tools
 
-The assistant tools are what ChatGPT can call. The admin tools appear only in the admin and the `homed` CLI. Every
+The assistant tools are what ChatGPT and Claude can call. The admin tools appear only in the admin and the `homed` CLI. Every
 tool has an English title and description for the model, and Russian texts for the admin.
 
 | Tool | Title (EN) | Название (RU) | Audience | What it does |

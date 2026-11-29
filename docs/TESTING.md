@@ -42,8 +42,8 @@ make test-live   # go test -tags integration -count=1 -v -run Live ./...
 ```
 
 They only search (SSDP), read the UPnP description and the ARP table, and say `hello` on port 3000: no pairing, no
-commands. A TV that is switched off is skipped, not failed. `HOMIE_TV_HOST` picks the TV for the hello test (default
-`192.168.68.66`). On macOS the terminal or app running them needs Local Network permission.
+commands. A TV that is switched off is skipped, not failed. `HOMIE_TV_HOST` is the address of the TV for the hello test (required; without it the test is skipped,
+for example `192.0.2.20`). On macOS the terminal or app running them needs Local Network permission.
 
 By hand:
 
