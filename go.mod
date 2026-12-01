@@ -6,7 +6,7 @@ toolchain go1.26.11
 
 require (
 	github.com/coder/websocket v1.8.15
-	github.com/devXpro/homie v0.2.0
+	github.com/devXpro/homie v0.3.0
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	golang.org/x/net v0.62.0
 )

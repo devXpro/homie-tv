@@ -28,10 +28,11 @@ With the TV switched on:
    same; it says its MAC address when it pairs.
 3. Pair it, one of two ways. The TV issues a client key; the plugin keeps it in `tvs.json`.
    - `tv_pair(tv)` — the TV shows a prompt; press **OK** on the remote within 2 minutes.
-   - Without a remote: `tv_pair_code(tv)` registers with pairing type `PIN`, so the TV shows a code on its screen;
-     `tv_enter_code(tv, code)` sends it (`ssap://pairing/setPin`) on the same connection, which the plugin keeps open
-     for 2 minutes. A code the TV turns down can be entered again; when the TV ends the pairing, `tv_pair_code`
-     starts over with a new code.
+   - Without a remote: `tv_pair_code(tv)` registers with pairing type `PIN`, so the TV shows a code on its screen,
+     and asks the person for it in the same call (a question: the Homie admin shows it in the tool's window and runs
+     the tool again with the answer). The plugin sends the code (`ssap://pairing/setPin`) on the registration's
+     connection, which it keeps open for 2 minutes between the two rounds. A code the TV turns down is asked for
+     again; when the TV ends the pairing, or the person closes the question, pairing starts over with a new code.
 4. Once paired, the plugin asks the TV for its MAC address (`ssap://com.webos.service.connectionmanager/getinfo`,
    with `getStatus` to tell the wired interface from Wi-Fi) and keeps it for Wake-on-LAN, in place of the one from
    the ARP table. webOS 3.5 lists both addresses but has no `getStatus` over SSAP (404): then the address from the
@@ -76,8 +77,8 @@ show the pairing prompt. The plugin does not wait for an answer: it hangs up at 
 paired", and `tv_list` falls back to `hello`. So a forgotten key can also bring up the prompt when someone only reads
 the TV list.
 
-To fix it, turn the TV on and pair it again (`tv_pair` and **OK** on the remote, or `tv_pair_code` and
-`tv_enter_code`); the new key replaces the old one. If pairing keeps failing, or the TV has a new address, remove it
+To fix it, turn the TV on and pair it again (`tv_pair` and **OK** on the remote, or `tv_pair_code` and the code on
+the screen); the new key replaces the old one. If pairing keeps failing, or the TV has a new address, remove it
 with `tv_remove` and set it up again with `tv_add` and a pairing.
 
 ## Security

@@ -4,6 +4,7 @@ package tools
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"regexp"
@@ -28,8 +29,16 @@ const instructions = "Controls the TVs at home: power, volume (0-100 %) and inpu
 // the power-state request.
 const stateProbe = 3 * time.Second
 
-// pinTTL is how long a pairing code from tv_pair_code can be entered with tv_enter_code; tests shorten it.
+// pinTTL is how long a pairing with a code (tv_pair_code) waits for its code; tests shorten it.
 var pinTTL = 2 * time.Minute
+
+// codeKey names tv_pair_code's question; codeField is the code's field in it, a name the admin does not take for a
+// secret (it masks "code", "pin" and the like): the code is on the TV screen for anyone to see, and is easier to type
+// when the field shows it.
+const (
+	codeKey   = "code"
+	codeField = "onscreen"
+)
 
 // Device is what the tools need from one TV.
 type Device interface {
@@ -166,29 +175,15 @@ func New(env Env, version string) *mcp.Server {
 	}, 3*time.Minute)), "Подключить кнопкой OK",
 		"На экране появится запрос — нажмите OK на пульте в течение 2 минут. Нет пульта — «Подключить по коду».",
 		tvLabel), h.pair)
-	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
+	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
 		Name:  "tv_pair_code",
 		Title: "Pair a TV with a code",
-		Description: "Starts pairing without a remote: the TV, which must be on, shows a code on its screen. " +
-			"Then pass that code to tv_enter_code within 2 minutes.",
+		Description: "Pairs without a remote: the TV, which must be on, shows a code on its screen, and the Homie " +
+			"admin asks for it in the same window. Needs the admin: it cannot ask anywhere else.",
 		InputSchema: object(map[string]any{"tv": tvRequired}, "tv"),
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
-	}), "Подключить по коду",
-		"Телевизор покажет код на экране. Введите его в «Ввести код с экрана» в течение 2 минут.",
+		Annotations: command(),
+	}, 3*time.Minute)), "Подключить по коду", "Телевизор покажет код на экране — введите его здесь же.",
 		tvLabel), h.pairCode)
-	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
-		Name:        "tv_enter_code",
-		Title:       "Enter a TV's pairing code",
-		Description: "Finishes pairing with a code: the code the TV shows on its screen after tv_pair_code.",
-		InputSchema: object(map[string]any{
-			"tv": tvRequired,
-			"code": map[string]any{
-				"type": "string", "minLength": 1, "description": "The code on the TV screen, e.g. 12345678.",
-			},
-		}, "tv", "code"),
-		Annotations: &mcp.ToolAnnotations{DestructiveHint: new(false)},
-	}, time.Minute)), "Ввести код с экрана", "Код, который телевизор показал после «Подключить по коду».",
-		map[string]string{"tv": "Телевизор", "code": "Код с экрана"}), h.enterCode)
 	mcp.AddTool(s, ru(pluginkit.Admin(&mcp.Tool{
 		Name:        "tv_remove",
 		Title:       "Remove a TV",
@@ -269,10 +264,6 @@ type (
 		TV   string `json:"tv"`
 		Name string `json:"name"`
 	}
-	codeArgs struct {
-		TV   string `json:"tv"`
-		Code string `json:"code"`
-	}
 )
 
 // Item is one entry of the inventory (tv_list).
@@ -311,11 +302,12 @@ type handlers struct {
 	mu  sync.Mutex // serializes the admin tools that change the store
 
 	pinMu sync.Mutex
-	pins  map[string]*pending // by TV id: the pairings with a code that wait for tv_enter_code
+	pins  map[string]*pending // by pairing id (the question's state): the pairings with a code that wait for it
 }
 
 // pending is a pairing with a code that waits for its code.
 type pending struct {
+	tv    string // the TV's id
 	s     tv.PINSession
 	timer *time.Timer // ends the pairing after pinTTL
 }
@@ -647,12 +639,16 @@ func (h *handlers) pair(ctx context.Context, req *mcp.CallToolRequest, in target
 	return h.savePairing(ctx, t, key)
 }
 
-// pairCode starts a pairing with a code: the TV shows the code, and the pairing waits for tv_enter_code for pinTTL.
-// A new code replaces the one before.
-func (h *handlers) pairCode(ctx context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
+// pairCode pairs without a remote, in one call that asks (pluginkit.Ask): the first round makes the TV show its code
+// and asks the person for it; the round after sends the code. A code the TV turns down is asked for again. A pairing
+// waits for its code at most pinTTL, and a new pairing of the same TV ends the one before.
+func (h *handlers) pairCode(ctx context.Context, req *mcp.CallToolRequest, in targetArg) (result, any, error) {
 	t, r := h.pick(in.TV)
 	if r != nil {
 		return r, nil, nil
+	}
+	if reply, ok := pluginkit.Answer(req, codeKey); ok {
+		return h.enterCode(ctx, t, pluginkit.State(req), reply)
 	}
 	d, err := h.env.Open(t)
 	if err != nil {
@@ -660,62 +656,87 @@ func (h *handlers) pairCode(ctx context.Context, _ *mcp.CallToolRequest, in targ
 	}
 	h.pinMu.Lock()
 	defer h.pinMu.Unlock()
-	h.endPINLocked(t.ID)
+	for id, p := range h.pins {
+		if p.tv == t.ID {
+			h.endPINLocked(id)
+		}
+	}
 	key, s, err := d.StartPINPairing(ctx)
 	switch {
 	case errors.Is(err, tv.ErrUnreachable):
-		return failed("%s is off or not on the network. Turn it on, then run tv_pair_code again.", t.Name)
+		return failed("%s is off or not on the network. Turn it on, then pair it again.", t.Name)
 	case err != nil:
 		return failed("%s could not show a pairing code (%v). Pair it with tv_pair and the OK button on the remote.",
 			t.Name, err)
 	case s == nil: // the TV still knew Homie: no code needed
 		return h.savePairing(ctx, t, key)
 	}
-	p := &pending{s: s}
+	id := "p_" + rand.Text()
+	p := &pending{tv: t.ID, s: s}
 	p.timer = time.AfterFunc(pinTTL, func() {
 		h.pinMu.Lock()
 		defer h.pinMu.Unlock()
-		if h.pins[t.ID] == p {
-			h.endPINLocked(t.ID)
+		if h.pins[id] == p {
+			h.endPINLocked(id)
 		}
 	})
-	h.pins[t.ID] = p
-	return done(fmt.Sprintf("%s shows a pairing code now. Enter it with tv_enter_code within 2 minutes.", t.Name),
-		map[string]any{"tv": t.ID})
+	h.pins[id] = p
+	return pluginkit.Ask(codeKey, codeQuestion(t, ""), id), nil, nil
 }
 
-// enterCode finishes a pairing with a code. A code the TV turns down can be entered again while the pairing lasts.
-func (h *handlers) enterCode(ctx context.Context, _ *mcp.CallToolRequest, in codeArgs) (result, any, error) {
-	code := strings.Join(strings.Fields(in.Code), "")
-	if code == "" {
-		return failed("Enter the code the TV shows on its screen.")
-	}
-	t, r := h.pick(in.TV)
-	if r != nil {
-		return r, nil, nil
-	}
+// enterCode is a later round of pairCode: the person's reply to the code question of the pairing id.
+func (h *handlers) enterCode(ctx context.Context, t store.TV, id string, reply pluginkit.Reply) (result, any, error) {
 	h.pinMu.Lock()
-	p := h.pins[t.ID]
+	p := h.pins[id]
 	h.pinMu.Unlock()
-	if p == nil {
-		return failed("%s is not waiting for a code. Run tv_pair_code first: the TV shows a new code.", t.Name)
+	if p == nil || p.tv != t.ID {
+		return failed("The pairing of %s has ended: a code is valid for 2 minutes. Pair it again for a new code.", t.Name)
 	}
+	if !reply.Accepted() {
+		h.endPIN(id, p)
+		return failed("Pairing %s with a code was cancelled; it is not paired.", t.Name)
+	}
+	code := strings.Join(strings.Fields(reply.String(codeField)), "")
 	key, err := p.s.Submit(ctx, code)
 	if errors.Is(err, tv.ErrWrongPIN) {
-		return failed("%s did not accept the code %s. Check the code on the TV screen and enter it again.", t.Name, code)
+		return pluginkit.Ask(codeKey, codeQuestion(t, code), id), nil, nil
 	}
-	h.pinMu.Lock()
-	if h.pins[t.ID] == p {
-		h.endPINLocked(t.ID)
-	}
-	h.pinMu.Unlock()
+	h.endPIN(id, p)
 	if err != nil {
-		return failed("%s was not paired (%v). Run tv_pair_code again for a new code.", t.Name, err)
+		return failed("%s was not paired (%v). Pair it again for a new code.", t.Name, err)
 	}
 	return h.savePairing(ctx, t, key)
 }
 
-// endPINLocked ends the pairing with a code of a TV, if one waits. The caller holds pinMu.
+// codeQuestion asks for the code the TV shows; wrong is the code it turned down the round before, if any.
+func codeQuestion(t store.TV, wrong string) pluginkit.Question {
+	msg := fmt.Sprintf("Enter the code %s shows on its screen.", t.Name)
+	ru := fmt.Sprintf("Введите код с экрана телевизора «%s».", t.Name)
+	if wrong != "" {
+		msg = fmt.Sprintf("%s did not accept the code %s. Check the code on the TV screen and enter it again.", t.Name, wrong)
+		ru = fmt.Sprintf("Телевизор «%s» не принял код %s. Проверьте код на экране и введите его ещё раз.", t.Name, wrong)
+	}
+	return pluginkit.Question{
+		Message: msg,
+		Schema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{codeField: map[string]any{"type": "string", "title": "Code", "minLength": 1, "maxLength": 16}},
+			"required":   []string{codeField},
+		},
+		I18n: map[string]pluginkit.QuestionText{"ru": {Message: ru, Properties: map[string]string{codeField: "Код с экрана"}}},
+	}
+}
+
+// endPIN ends the pairing id if it is still p.
+func (h *handlers) endPIN(id string, p *pending) {
+	h.pinMu.Lock()
+	defer h.pinMu.Unlock()
+	if h.pins[id] == p {
+		h.endPINLocked(id)
+	}
+}
+
+// endPINLocked ends the pairing id, if it waits. The caller holds pinMu.
 func (h *handlers) endPINLocked(id string) {
 	if p := h.pins[id]; p != nil {
 		p.timer.Stop()

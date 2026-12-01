@@ -45,7 +45,7 @@ In the Homie admin (`https://<your host>/`):
 2. Switch the TV on. Open **TVs** → **Find TVs**.
 3. **Add a TV** with its IP address and a name people will say: *Living room TV*.
 4. Tap the TV → **Pair a TV**, and press **OK** on the remote within two minutes. No remote at hand: **Pair a TV with
-   a code**, then **Enter a TV's pairing code** with the code the TV shows.
+   a code**: the TV shows a code, and the same window asks for it.
 5. **What it does → Turn TV on → Try without an assistant.**
 
 Then start a new chat in ChatGPT or Claude so the assistant sees the new tools
@@ -72,8 +72,7 @@ tool has an English title and description for the model, and Russian texts for t
 | `tv_discover` | Find TVs | Найти телевизоры | admin | SSDP search of the LAN, up to 10 s, with progress |
 | `tv_add` | Add a TV | Добавить телевизор | admin | adds the TV at `host`; reads its model, and its MAC address when the ARP table has it |
 | `tv_pair` | Pair a TV | Подключить кнопкой OK | admin | the TV shows a prompt; press OK on the remote (progress: «Нажмите OK на пульте телевизора»); then the TV's own MAC address is saved |
-| `tv_pair_code` | Pair a TV with a code | Подключить по коду | admin | no remote needed: the TV shows a code on its screen, valid for 2 minutes |
-| `tv_enter_code` | Enter a TV's pairing code | Ввести код с экрана | admin | `code` from the screen finishes the pairing; a wrong code can be entered again; then the TV's own MAC address is saved |
+| `tv_pair_code` | Pair a TV with a code | Подключить по коду | admin | no remote needed: the TV shows a code on its screen and the admin asks for it in the same window (a code is valid for 2 minutes; a wrong one is asked for again); then the TV's own MAC address is saved. Needs Homie 0.3 or later, and the admin: the CLI cannot answer its question |
 | `tv_remove` | Remove a TV | Удалить телевизор | admin | forgets the TV and its pairing |
 | `tv_rename` | Rename a TV | Переименовать телевизор | admin | a new display name; the id stays |
 

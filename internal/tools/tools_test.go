@@ -63,10 +63,10 @@ func (d *fakeDevice) MAC(context.Context) (string, error) {
 	return d.mac, nil
 }
 
-func (d *fakeDevice) session(i int) *fakeSession {
+func (d *fakeDevice) firstSession() *fakeSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.sessions[i]
+	return d.sessions[0]
 }
 
 // fakeSession is a pairing with a code on a fake TV.
@@ -152,6 +152,21 @@ type fixture struct {
 	// progress gets the client's progress notifications; beforeDiscover, if set, runs at the start of Discover.
 	progress       chan *mcp.ProgressNotificationParams
 	beforeDiscover func(context.Context)
+	// reply answers the tools' questions, as the hub's admin does; asked records them.
+	reply func(*mcp.ElicitParams) *mcp.ElicitResult
+	asked []*mcp.ElicitParams
+}
+
+// codes makes the fixture enter these codes in turn; "" closes the question instead.
+func (f *fixture) codes(codes ...string) {
+	f.reply = func(*mcp.ElicitParams) *mcp.ElicitResult {
+		c := codes[0]
+		codes = codes[1:]
+		if c == "" {
+			return &mcp.ElicitResult{Action: "cancel"}
+		}
+		return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"onscreen": c}}
+	}
 }
 
 func newFixture(t *testing.T, tvs ...store.TV) *fixture {
@@ -201,6 +216,13 @@ func newFixture(t *testing.T, tvs ...store.TV) *fixture {
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, &mcp.ClientOptions{
 		ProgressNotificationHandler: func(_ context.Context, req *mcp.ProgressNotificationClientRequest) {
 			f.progress <- req.Params
+		},
+		ElicitationHandler: func(_ context.Context, req *mcp.ElicitRequest) (*mcp.ElicitResult, error) {
+			f.asked = append(f.asked, req.Params)
+			if f.reply == nil {
+				return nil, errors.New("no one to ask")
+			}
+			return f.reply(req.Params), nil
 		},
 	}).Connect(ctx, cliT, nil)
 	if err != nil {
@@ -300,8 +322,7 @@ func TestToolList(t *testing.T) {
 		"tv_discover":   {admin: true, timeout: 30, readOnly: true},
 		"tv_add":        {admin: true},
 		"tv_pair":       {admin: true, timeout: 180},
-		"tv_pair_code":  {admin: true},
-		"tv_enter_code": {admin: true, timeout: 60},
+		"tv_pair_code":  {admin: true, timeout: 180},
 		"tv_remove":     {admin: true},
 		"tv_rename":     {admin: true},
 	}
@@ -341,8 +362,8 @@ func TestToolList(t *testing.T) {
 	if len(wants) != 0 {
 		t.Errorf("missing tools: %v", wants)
 	}
-	if assistant != 5 || admin != 7 {
-		t.Errorf("%d assistant and %d admin tools, want 5 and 7", assistant, admin)
+	if assistant != 5 || admin != 6 {
+		t.Errorf("%d assistant and %d admin tools, want 5 and 6", assistant, admin)
 	}
 }
 
@@ -644,59 +665,60 @@ func TestPair(t *testing.T) {
 	}
 }
 
+// TestPairWithCode pairs in one call: the TV shows its code, the question asks for it, a wrong code is asked for
+// again, and the right one pairs and saves the TV's own MAC address.
 func TestPairWithCode(t *testing.T) {
-	enter := func(f *fixture, code string) reply {
-		return f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": code})
-	}
 	f := newFixture(t, bedroom)
 	d := f.devices["bedroom"]
 	d.mac = "02:00:00:00:00:aa"
-	if r := enter(f, "12345678"); !r.isError || !strings.Contains(r.text, "not waiting for a code") {
-		t.Errorf("a code before tv_pair_code = %v %q", r.isError, r.text)
-	}
+	f.codes("0000 0000", " 1234 5678 ") // a wrong code, then the right one with spaces, as people type them
 	r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
-	if r.isError || r.text != "Bedroom shows a pairing code now. Enter it with tv_enter_code within 2 minutes." {
-		t.Fatalf("pair code = %v %q", r.isError, r.text)
-	}
-	if r := enter(f, " "); !r.isError || !strings.Contains(r.text, "Enter the code") {
-		t.Errorf("an empty code = %v %q", r.isError, r.text)
-	}
-	if r := enter(f, "00000000"); !r.isError || !strings.Contains(r.text, "did not accept the code 00000000") {
-		t.Errorf("a wrong code = %v %q", r.isError, r.text)
-	}
-	r = enter(f, " 1234 5678 ") // spaces as people type them
 	if r.isError || r.text != "Paired with Bedroom." || !strings.Contains(r.raw, `"paired":true`) {
-		t.Fatalf("the right code after a wrong one = %v %s", r.isError, r.raw)
+		t.Fatalf("pair code = %v %s", r.isError, r.raw)
 	}
 	if got, _ := f.store.Get("bedroom"); got.Key != secretKey || got.MAC != "02:00:00:00:00:aa" {
 		t.Errorf("stored key %q, MAC %q", got.Key, got.MAC)
 	}
-	if !d.session(0).isClosed() {
-		t.Error("the finished pairing was not closed")
+	if len(f.asked) != 2 {
+		t.Fatalf("asked %d times, want 2", len(f.asked))
 	}
-	if r := enter(f, "12345678"); !r.isError || !strings.Contains(r.text, "not waiting for a code") {
-		t.Errorf("a code after pairing = %v %q", r.isError, r.text)
+	first, again := f.asked[0], f.asked[1]
+	if first.Message != "Enter the code Bedroom shows on its screen." ||
+		again.Message != "Bedroom did not accept the code 00000000. Check the code on the TV screen and enter it again." {
+		t.Errorf("questions %q, %q", first.Message, again.Message)
 	}
-
-	// A new code replaces the one before.
-	f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
-	f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
-	if !d.session(1).isClosed() || d.session(2).isClosed() {
-		t.Error("a new code did not replace the old one")
+	i18n, _ := json.Marshal(first.Meta[pluginkit.MetaI18n])
+	if want := `{"ru":{"message":"Введите код с экрана телевизора «Bedroom».","properties":{"onscreen":"Код с экрана"}}}`; string(i18n) != want {
+		t.Errorf("question texts %s, want %s", i18n, want)
+	}
+	schema, _ := json.Marshal(first.RequestedSchema)
+	if !strings.Contains(string(schema), `"required":["onscreen"]`) || !strings.Contains(string(schema), `"minLength":1`) {
+		t.Errorf("question form %s", schema)
+	}
+	if len(d.sessions) != 1 || !d.firstSession().isClosed() {
+		t.Errorf("%d pairings, the finished one closed: %v", len(d.sessions), len(d.sessions) > 0 && d.firstSession().isClosed())
 	}
 }
 
 func TestPairWithCodeFailures(t *testing.T) {
+	t.Run("the question closed", func(t *testing.T) {
+		f := newFixture(t, bedroom)
+		f.codes("")
+		r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+		if !r.isError || r.text != "Pairing Bedroom with a code was cancelled; it is not paired." {
+			t.Errorf("closed = %v %q", r.isError, r.text)
+		}
+		if !f.devices["bedroom"].firstSession().isClosed() {
+			t.Error("the pairing stayed open")
+		}
+	})
 	t.Run("the TV ends the pairing", func(t *testing.T) {
 		f := newFixture(t, bedroom)
 		f.devices["bedroom"].endOnWrong = true
-		f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
-		r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "1"})
-		if !r.isError || !strings.Contains(r.text, "Run tv_pair_code again") {
+		f.codes("1")
+		r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+		if !r.isError || !strings.Contains(r.text, "was not paired") || !strings.Contains(r.text, "Pair it again") {
 			t.Errorf("ended pairing = %v %q", r.isError, r.text)
-		}
-		if r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "12345678"}); !strings.Contains(r.text, "not waiting") {
-			t.Errorf("a code after the end = %q", r.text)
 		}
 	})
 	t.Run("no code shown", func(t *testing.T) {
@@ -712,6 +734,9 @@ func TestPairWithCodeFailures(t *testing.T) {
 			if r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"}); !r.isError || !strings.Contains(r.text, tt.hint) {
 				t.Errorf("pair code with %v = %v %q", tt.err, r.isError, r.text)
 			}
+			if len(f.asked) != 0 {
+				t.Error("asked for a code the TV did not show")
+			}
 		}
 	})
 	t.Run("the TV still knows Homie", func(t *testing.T) {
@@ -720,8 +745,8 @@ func TestPairWithCodeFailures(t *testing.T) {
 		if r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"}); r.isError || r.text != "Paired with Bedroom." {
 			t.Errorf("pair code with a known key = %v %q", r.isError, r.text)
 		}
-		if got, _ := f.store.Get("bedroom"); got.Key != secretKey {
-			t.Errorf("stored key %q", got.Key)
+		if got, _ := f.store.Get("bedroom"); got.Key != secretKey || len(f.asked) != 0 {
+			t.Errorf("stored key %q, asked %d times", got.Key, len(f.asked))
 		}
 	})
 	t.Run("the code expires", func(t *testing.T) {
@@ -729,16 +754,20 @@ func TestPairWithCodeFailures(t *testing.T) {
 		pinTTL = 10 * time.Millisecond
 		t.Cleanup(func() { pinTTL = old })
 		f := newFixture(t, bedroom)
-		f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
-		deadline := time.Now().Add(5 * time.Second)
-		for !f.devices["bedroom"].session(0).isClosed() {
-			if time.Now().After(deadline) {
-				t.Fatal("the pairing did not end after pinTTL")
+		d := f.devices["bedroom"]
+		f.reply = func(*mcp.ElicitParams) *mcp.ElicitResult { // the person takes longer than the TV waits
+			deadline := time.Now().Add(5 * time.Second)
+			for !d.firstSession().isClosed() && time.Now().Before(deadline) {
+				time.Sleep(5 * time.Millisecond)
 			}
-			time.Sleep(5 * time.Millisecond)
+			return &mcp.ElicitResult{Action: "accept", Content: map[string]any{"onscreen": "12345678"}}
 		}
-		if r := f.call(t, "tv_enter_code", map[string]any{"tv": "bedroom", "code": "12345678"}); !strings.Contains(r.text, "not waiting") {
-			t.Errorf("a code after expiry = %q", r.text)
+		r := f.call(t, "tv_pair_code", map[string]any{"tv": "bedroom"})
+		if !r.isError || !strings.Contains(r.text, "has ended") {
+			t.Errorf("a code after expiry = %v %q", r.isError, r.text)
+		}
+		if got, _ := f.store.Get("bedroom"); got.Key != "" {
+			t.Error("an expired pairing stored a key")
 		}
 	})
 }
