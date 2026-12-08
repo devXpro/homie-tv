@@ -50,6 +50,25 @@ type MACReader interface {
 	MAC(ctx context.Context) (string, error)
 }
 
+// Screenshot is a picture of what a TV shows.
+type Screenshot struct {
+	Data   []byte // a JPEG or PNG
+	MIME   string // image/jpeg or image/png
+	Width  int
+	Height int
+	// Method is how the TV took it; Tried lists every method it was asked, in order.
+	Method string
+	Tried  []string
+	// Black is true when the picture is flat black in every method tried: the TV withheld the picture (protected
+	// content, HDCP), or there is none (a source that is asleep, no signal).
+	Black bool
+}
+
+// Screenshotter is implemented by TVs that can hand over a picture of their screen. It changes nothing on the TV.
+type Screenshotter interface {
+	Screenshot(ctx context.Context) (Screenshot, error)
+}
+
 var (
 	// ErrNotPaired means the TV does not know this client: it was never paired or forgot the pairing.
 	ErrNotPaired = errors.New("tv is not paired")
@@ -57,6 +76,12 @@ var (
 	ErrUnreachable = errors.New("tv is not reachable")
 	// ErrWrongPIN means the TV did not accept the pairing code.
 	ErrWrongPIN = errors.New("the TV did not accept the code")
+	// ErrScreenshotNotPermitted means the TV turned the screenshot down because this client has no permission for it.
+	ErrScreenshotNotPermitted = errors.New("the TV does not allow this client to take screenshots")
+	// ErrScreenshotUnsupported means the TV's firmware has no screenshot call.
+	ErrScreenshotUnsupported = errors.New("the TV has no screenshot call")
+	// ErrScreenshotRefused means the TV could not or would not take the picture.
+	ErrScreenshotRefused = errors.New("the TV refused to take a screenshot")
 	// ErrPairingEnded means the pairing with a code is over on the TV: it was closed, timed out or refused.
 	ErrPairingEnded = errors.New("the pairing on the TV has ended")
 )
