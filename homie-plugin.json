@@ -1,7 +1,7 @@
 {
   "id": "tv",
   "title": "TV",
-  "description": "Turn LG webOS TVs on and off, set the volume and switch inputs from ChatGPT.",
+  "description": "Turn LG webOS TVs on and off, set the volume, switch inputs and take a screenshot from ChatGPT.",
   "binary": "homie-tv",
   "args": ["serve"],
   "minHubVersion": "0.3.0",

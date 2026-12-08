@@ -22,8 +22,10 @@ import (
 	"github.com/devXpro/homie-tv/tv"
 )
 
-const instructions = "Controls the TVs at home: power, volume (0-100 %) and input (live TV or HDMI 1-4). " +
-	"Leave out `tv` when only one TV is set up. Turning a TV on can take up to 40 seconds."
+const instructions = "Controls the TVs at home: power, volume (0-100 %) and input (live TV or HDMI 1-4), and can " +
+	"take a screenshot of what a TV shows. Leave out `tv` when only one TV is set up. Turning a TV on can take up " +
+	"to 40 seconds. A screenshot can come out black when the picture is copy-protected (HDCP), for example from a " +
+	"game console or a streaming app on an HDMI input."
 
 // stateProbe bounds the power check that tv_list makes on each TV: a hello, and for a paired TV a registration and
 // the power-state request.
@@ -46,6 +48,7 @@ type Device interface {
 	tv.Pairer
 	tv.PINPairer
 	tv.MACReader
+	tv.Screenshotter
 	// IsOn reports whether the TV is on; false with no error means it answers but is in standby. An error means it
 	// did not answer. It changes nothing on the TV.
 	IsOn(ctx context.Context) (bool, error)
@@ -139,6 +142,18 @@ func New(env Env, version string) *mcp.Server {
 		Annotations: command(),
 	}, "Источник", "Эфирное ТВ или один из входов HDMI.",
 		map[string]string{"tv": "Телевизор", "input": "Источник"}), h.setInput)
+
+	mcp.AddTool(s, ru(pluginkit.Timeout(&mcp.Tool{
+		Name:  "tv_screenshot",
+		Title: "Take a TV screenshot",
+		Description: "Takes a picture of what a TV shows now, as an image. Use it to see which app or screen is up, " +
+			"including a console on an HDMI input. The picture can come out black when the content is copy-" +
+			"protected (HDCP); the answer says so. The TV must be on.",
+		InputSchema: object(map[string]any{"tv": tvProp}),
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, time.Minute), "Скриншот телевизора",
+		"Картинка с экрана телевизора. Защищённое содержимое (HDCP) может дать чёрный кадр. Телевизор должен быть включён.",
+		tvLabel), h.screenshot)
 
 	// Admin tools.
 	mcp.AddTool(s, ru(pluginkit.Admin(pluginkit.Timeout(&mcp.Tool{
@@ -517,6 +532,51 @@ func (h *handlers) setInput(ctx context.Context, _ *mcp.CallToolRequest, in inpu
 		label = fmt.Sprintf("HDMI %d", n)
 	}
 	return done(fmt.Sprintf("%s is on %s.", t.Name, label), map[string]any{"tv": t.ID, "input": string(src)})
+}
+
+func (h *handlers) screenshot(ctx context.Context, _ *mcp.CallToolRequest, in targetArg) (result, any, error) {
+	var shot tv.Screenshot
+	t, r := h.run(ctx, in.TV, func(ctx context.Context, d Device) (err error) {
+		shot, err = d.Screenshot(ctx)
+		return err
+	}, explainScreenshot)
+	if r != nil {
+		return r, nil, nil
+	}
+	text := fmt.Sprintf("Screenshot of %s: %dx%d, %d KB.", t.Name, shot.Width, shot.Height, (len(shot.Data)+1023)/1024)
+	if shot.Black {
+		text = fmt.Sprintf("Screenshot of %s: %dx%d, but it is black (capture modes tried: %s). Either the TV shows "+
+			"nothing (no signal, the source is asleep) or it withholds the picture because the content is "+
+			"copy-protected (HDCP), as with some consoles, streaming apps and players on HDMI.",
+			t.Name, shot.Width, shot.Height, strings.Join(shot.Tried, ", "))
+	}
+	res := &mcp.CallToolResult{Content: []mcp.Content{
+		&mcp.ImageContent{Data: shot.Data, MIMEType: shot.MIME},
+		&mcp.TextContent{Text: text},
+	}}
+	return res, map[string]any{
+		"message": text, "tv": t.ID, "width": shot.Width, "height": shot.Height, "bytes": len(shot.Data),
+		"mime": shot.MIME, "method": shot.Method, "tried": shot.Tried, "black": shot.Black,
+	}, nil
+}
+
+// explainScreenshot words a failed screenshot: what the TV said, and what to do about it.
+func explainScreenshot(t store.TV, err error) result {
+	var r result
+	switch {
+	case errors.Is(err, tv.ErrScreenshotNotPermitted):
+		r, _, _ = failed("%s does not allow screenshots for this pairing. Re-pair the TV in the Homie admin to allow "+
+			"screenshots (remove it, add it again and pair it, so the TV issues a new key). Some newer LG firmware "+
+			"(webOS 6 and later) blocks the call for outside apps altogether, and then re-pairing does not help.", t.Name)
+	case errors.Is(err, tv.ErrScreenshotUnsupported):
+		r, _, _ = failed("%s has no screenshot call in its firmware, so it cannot be done on this TV.", t.Name)
+	case errors.Is(err, tv.ErrScreenshotRefused):
+		r, _, _ = failed("%s refused to take the screenshot (%v). The TV withholds the picture of some sources, "+
+			"for example copy-protected content on HDMI; try again on another input or app.", t.Name, err)
+	default:
+		return explain(t, err)
+	}
+	return r
 }
 
 func (h *handlers) discover(ctx context.Context, req *mcp.CallToolRequest, _ noArgs) (result, any, error) {

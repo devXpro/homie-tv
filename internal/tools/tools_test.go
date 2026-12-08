@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,7 +39,15 @@ type fakeDevice struct {
 	code, pinKey string
 	endOnWrong   bool
 	sessions     []*fakeSession
-	mac          string // what MAC reports; "" makes it fail
+	mac          string        // what MAC reports; "" makes it fail
+	shot         tv.Screenshot // what Screenshot returns, unless err is set
+}
+
+func (d *fakeDevice) Screenshot(context.Context) (tv.Screenshot, error) {
+	if err := d.record("screenshot"); err != nil {
+		return tv.Screenshot{}, err
+	}
+	return d.shot, nil
 }
 
 func (d *fakeDevice) StartPINPairing(context.Context) (string, tv.PINSession, error) {
@@ -246,6 +255,7 @@ var (
 
 type reply struct {
 	isError bool
+	images  []*mcp.ImageContent
 	text    string
 	data    map[string]any
 	raw     string // the whole result as JSON
@@ -276,8 +286,11 @@ func (f *fixture) callWith(t *testing.T, name string, args map[string]any, token
 	}
 	r := reply{isError: res.IsError, raw: string(raw)}
 	for _, c := range res.Content {
-		if tc, ok := c.(*mcp.TextContent); ok {
-			r.text += tc.Text
+		switch c := c.(type) {
+		case *mcp.TextContent:
+			r.text += c.Text
+		case *mcp.ImageContent:
+			r.images = append(r.images, c)
 		}
 	}
 	if res.StructuredContent != nil {
@@ -319,6 +332,7 @@ func TestToolList(t *testing.T) {
 		"tv_power_off":  {},
 		"tv_set_volume": {},
 		"tv_set_input":  {},
+		"tv_screenshot": {timeout: 60, readOnly: true},
 		"tv_discover":   {admin: true, timeout: 30, readOnly: true},
 		"tv_add":        {admin: true},
 		"tv_pair":       {admin: true, timeout: 180},
@@ -362,8 +376,8 @@ func TestToolList(t *testing.T) {
 	if len(wants) != 0 {
 		t.Errorf("missing tools: %v", wants)
 	}
-	if assistant != 5 || admin != 6 {
-		t.Errorf("%d assistant and %d admin tools, want 5 and 6", assistant, admin)
+	if assistant != 6 || admin != 6 {
+		t.Errorf("%d assistant and %d admin tools, want 6 and 6", assistant, admin)
 	}
 }
 
@@ -485,6 +499,90 @@ func TestErrorHints(t *testing.T) {
 		if !r.isError || !strings.Contains(r.text, tt.hint) {
 			t.Errorf("%s with %v = %v %q, want a hint %q", tt.tool, tt.err, r.isError, r.text, tt.hint)
 		}
+	}
+}
+
+func TestScreenshot(t *testing.T) {
+	f := newFixture(t, livingRoom)
+	pic := []byte("\xff\xd8not really a jpeg, the fake TV does not care")
+	f.devices["tv"].shot = tv.Screenshot{
+		Data: pic, MIME: "image/jpeg", Width: 960, Height: 540, Method: "DISPLAY", Tried: []string{"DISPLAY"},
+	}
+	r := f.call(t, "tv_screenshot", nil)
+	if r.isError || r.text != "Screenshot of Living room TV: 960x540, 1 KB." {
+		t.Errorf("result = %v %q", r.isError, r.text)
+	}
+	if len(r.images) != 1 || r.images[0].MIMEType != "image/jpeg" || !bytes.Equal(r.images[0].Data, pic) {
+		t.Errorf("images = %+v, want the one the TV gave", r.images)
+	}
+	want := `{"black":false,"bytes":` + fmt.Sprint(len(pic)) + `,"height":540,"message":"Screenshot of Living room TV: 960x540, 1 KB.",` +
+		`"method":"DISPLAY","mime":"image/jpeg","tried":["DISPLAY"],"tv":"tv","width":960}`
+	if got, _ := json.Marshal(r.data); string(got) != want {
+		t.Errorf("structured = %s, want %s", got, want)
+	}
+	if got := f.devices["tv"].log(); !slices.Equal(got, []string{"screenshot"}) {
+		t.Errorf("device calls = %v", got)
+	}
+}
+
+func TestScreenshotBlack(t *testing.T) {
+	f := newFixture(t, livingRoom)
+	f.devices["tv"].shot = tv.Screenshot{
+		Data: []byte("black"), MIME: "image/png", Width: 960, Height: 540, Method: "DISPLAY", Black: true,
+		Tried: []string{"DISPLAY", "VIDEO"},
+	}
+	r := f.call(t, "tv_screenshot", nil)
+	if r.isError || len(r.images) != 1 || r.images[0].MIMEType != "image/png" {
+		t.Fatalf("a black screenshot is still a result: %v %q %v", r.isError, r.text, r.images)
+	}
+	for _, want := range []string{"black", "DISPLAY, VIDEO", "HDCP", "no signal"} {
+		if !strings.Contains(r.text, want) {
+			t.Errorf("text %q does not say %q", r.text, want)
+		}
+	}
+	if r.data["black"] != true {
+		t.Errorf("structured black = %v", r.data["black"])
+	}
+}
+
+func TestScreenshotErrors(t *testing.T) {
+	tests := []struct {
+		err   error
+		hints []string
+	}{
+		{fmt.Errorf("x: %w", tv.ErrNotPaired), []string{"not paired", "Pair it in the Homie admin"}},
+		{fmt.Errorf("x: %w", tv.ErrUnreachable), []string{"Turn it on first"}},
+		{fmt.Errorf("x: %w", tv.ErrScreenshotNotPermitted), []string{"Re-pair the TV in the Homie admin to allow screenshots", "webOS 6"}},
+		{fmt.Errorf("x: %w", tv.ErrScreenshotUnsupported), []string{"no screenshot call"}},
+		{fmt.Errorf("x: %w (CAPTURE_ERROR_01)", tv.ErrScreenshotRefused), []string{"refused", "CAPTURE_ERROR_01", "HDMI"}},
+		{errors.New("the TV sent a broken picture"), []string{"did not do it", "broken picture"}},
+	}
+	for _, tt := range tests {
+		f := newFixture(t, livingRoom)
+		f.devices["tv"].err = tt.err
+		r := f.call(t, "tv_screenshot", nil)
+		if !r.isError || len(r.images) != 0 {
+			t.Errorf("%v: result %v %q with %d images, want an error", tt.err, r.isError, r.text, len(r.images))
+		}
+		for _, hint := range tt.hints {
+			if !strings.Contains(r.text, hint) {
+				t.Errorf("%v: %q does not say %q", tt.err, r.text, hint)
+			}
+		}
+	}
+}
+
+func TestScreenshotPicksTheTV(t *testing.T) {
+	f := newFixture(t, livingRoom, bedroom)
+	f.devices["bedroom"].shot = tv.Screenshot{Data: []byte("x"), MIME: "image/jpeg", Width: 1, Height: 1}
+	if r := f.call(t, "tv_screenshot", nil); !r.isError || !strings.Contains(r.text, "Which TV?") {
+		t.Errorf("without a name: %v %q", r.isError, r.text)
+	}
+	if r := f.call(t, "tv_screenshot", map[string]any{"tv": "bedroom"}); r.isError || !strings.HasPrefix(r.text, "Screenshot of Bedroom") {
+		t.Errorf("bedroom: %v %q", r.isError, r.text)
+	}
+	if got := f.devices["tv"].log(); len(got) != 0 {
+		t.Errorf("the living room got %v", got)
 	}
 }
 
