@@ -41,6 +41,19 @@ type fakeTV struct {
 	// The connection manager's getinfo and getStatus reply payloads; empty: an error reply.
 	netInfo, netStatus string
 
+	// Screenshots (tv/executeOneShot): the picture each capture method yields, by method; a method without one is
+	// answered with returnValue false. captureErr, if set, is the error every capture request gets; rejectSize
+	// makes a request with a size fail with CAPTURE_ERROR_03, needSize one without. imageBase, if set, is where
+	// the imageUri points instead of a made-up host on the fake's port; shotRedirect makes the picture server
+	// redirect there.
+	pictures     map[string][]byte
+	captureErr   string
+	rejectSize   bool
+	needSize     bool
+	imageBase    string
+	shotRedirect string
+	addr         string
+
 	hits     atomic.Int32  // HTTP requests, WebSocket handshakes included
 	requests chan message  // every request frame, in order
 	prompts  atomic.Int32  // how many times the pairing prompt was shown
@@ -61,11 +74,16 @@ func newFakeTV(t *testing.T) (*fakeTV, string) {
 	}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(srv.Close)
-	return f, strings.TrimPrefix(srv.URL, "http://")
+	f.addr = strings.TrimPrefix(srv.URL, "http://")
+	return f, f.addr
 }
 
 func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
 	f.hits.Add(1)
+	if method, ok := strings.CutPrefix(r.URL.Path, "/shot/"); ok {
+		f.servePicture(w, r, method)
+		return
+	}
 	if f.asleep.Load() {
 		http.Error(w, "asleep", http.StatusServiceUnavailable)
 		return
@@ -94,6 +112,44 @@ func (f *fakeTV) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+// servePicture is the TV's picture server.
+func (f *fakeTV) servePicture(w http.ResponseWriter, r *http.Request, method string) {
+	if f.shotRedirect != "" {
+		http.Redirect(w, r, f.shotRedirect, http.StatusFound)
+		return
+	}
+	pic, ok := f.pictures[method]
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	_, _ = w.Write(pic)
+}
+
+// capture answers a tv/executeOneShot request.
+func (f *fakeTV) capture(m message) message {
+	var p capturePayload
+	_ = json.Unmarshal(m.Payload, &p)
+	text := func(s string) message {
+		return message{Type: "response", ID: m.ID, Payload: json.RawMessage(`{"returnValue":false,"errorText":"` + s + `"}`)}
+	}
+	switch {
+	case f.captureErr != "":
+		return message{Type: "error", ID: m.ID, Error: f.captureErr, Payload: json.RawMessage(`{}`)}
+	case f.rejectSize && p.Width != 0, f.needSize && p.Width == 0:
+		return text("CAPTURE_ERROR_03: Specified size is out of range")
+	}
+	if _, ok := f.pictures[p.Method]; !ok {
+		return text("CAPTURE_ERROR_01: method " + p.Method + " is not supported")
+	}
+	base := f.imageBase
+	if base == "" {
+		base = "http://tv.invalid:" + f.addr[strings.LastIndex(f.addr, ":")+1:]
+	}
+	return message{Type: "response", ID: m.ID, Payload: json.RawMessage(
+		`{"returnValue":true,"imageUri":"` + base + `/shot/` + p.Method + `"}`)}
 }
 
 func (f *fakeTV) reply(m message, st *connState) []message {
@@ -134,6 +190,8 @@ func (f *fakeTV) reply(m message, st *connState) []message {
 			return []message{{Type: "error", ID: m.ID, Error: "401 insufficient permissions", Payload: json.RawMessage(`{}`)}}
 		case "ssap://" + setPinURI:
 			return f.setPin(m, st)
+		case "ssap://" + captureURI:
+			return []message{f.capture(m)}
 		case "ssap://" + netInfoURI, "ssap://" + netStatusURI:
 			payload := f.netInfo
 			if m.URI == "ssap://"+netStatusURI {

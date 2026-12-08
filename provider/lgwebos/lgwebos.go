@@ -1,5 +1,7 @@
 // Package lgwebos controls LG webOS TVs over their local SSAP WebSocket API on port 3000.
 //
+// Besides the commands it can take a screenshot (see TV.Screenshot).
+//
 // Tested on webOS 3.x (2017 UJ series). Newer firmware moved to wss:// on port 3001
 // and may reject the signed manifest; neither case is handled yet.
 package lgwebos
@@ -53,6 +55,8 @@ type TV struct {
 	wakeTo         func(host string) []string // where the WoL packets for host go
 	probeTimeout   time.Duration              // one "is it awake" check: Hello, IsOn, each attempt while PowerOn waits
 	commandTimeout time.Duration
+	shotTimeout    time.Duration // a whole Screenshot, however many methods it tries
+	imageHTTP      *http.Client  // fetches the picture from the TV's own HTTP server
 	wakeTimeout    time.Duration
 	pairTimeout    time.Duration
 	retryEvery     time.Duration
@@ -73,6 +77,8 @@ func New(host, mac, key string) *TV {
 		wakeTo:         wol.Addrs,
 		probeTimeout:   3 * time.Second,
 		commandTimeout: 10 * time.Second,
+		shotTimeout:    30 * time.Second,
+		imageHTTP:      newImageClient(),
 		wakeTimeout:    40 * time.Second,
 		pairTimeout:    150 * time.Second,
 		retryEvery:     2 * time.Second,
@@ -651,7 +657,7 @@ func (c *conn) request(ctx context.Context, uri string, payload any) (json.RawMe
 		return nil, err
 	}
 	if m.Type == "error" {
-		return nil, fmt.Errorf("lgwebos: %s: %s", uri, m.Error)
+		return nil, &requestError{msg: fmt.Sprintf("lgwebos: %s: %s", uri, m.Error), text: m.Error}
 	}
 	var r struct {
 		ReturnValue bool `json:"returnValue"`
@@ -660,7 +666,16 @@ func (c *conn) request(ctx context.Context, uri string, payload any) (json.RawMe
 		return nil, fmt.Errorf("lgwebos: %s reply: %w", uri, err)
 	}
 	if !r.ReturnValue {
-		return nil, fmt.Errorf("lgwebos: %s failed: %s", uri, m.Payload)
+		return nil, &requestError{msg: fmt.Sprintf("lgwebos: %s failed: %s", uri, m.Payload), text: string(m.Payload)}
 	}
 	return m.Payload, nil
 }
+
+// requestError is a request the TV turned down: an "error" frame (text is its error, e.g. "401 insufficient
+// permissions") or a reply with returnValue false (text is its payload).
+type requestError struct {
+	msg  string
+	text string
+}
+
+func (e *requestError) Error() string { return e.msg }
