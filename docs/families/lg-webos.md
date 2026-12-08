@@ -57,6 +57,7 @@ as `utun` on macOS), and then the first interface with a private (RFC 1918) addr
 | `tv_set_volume` | `ssap://audio/setVolume` `{"volume": n}` (webOS already uses 0-100) |
 | `tv_set_input` hdmiN | `ssap://tv/switchInput` `{"inputId": "HDMI_N"}` |
 | `tv_set_input` tv | `ssap://system.launcher/launch` `{"id": "com.webos.app.livetv"}` (webOS has no "TV" input) |
+| `tv_screenshot` | `ssap://tv/executeOneShot` `{"path": "/tmp/homie-tv-screenshot.jpg", "method": "DISPLAY", "format": "JPG", "width": 960, "height": 540}`, then an HTTP GET of the `imageUri` it returns; see [Screenshots](#screenshots) |
 | `tv_list` state | within 3 s: `hello`, then for a paired TV `register` and `ssap://com.webos.service.tvpower/power/getPowerState`; state `Active` or `Screen Off` → `on`, any other (`Active Standby`, `Suspend`, ...) → `off`; no `hello` answer but the TV answers ARP → `off`; else `offline` |
 
 **Power state.** In "Active Standby" a TV answers `hello` with its screen and sound off, so `hello` alone would call it
@@ -68,6 +69,53 @@ VPN that is the tunnel, and the packet never reaches the TV. The directed broadc
 subnet: the network of the local interface that holds the TV's address. For a TV on another subnet it is the TV's
 address under the mask of the interface that routes to it, which only helps if the router forwards directed
 broadcasts.
+
+## Screenshots
+
+`tv_screenshot` asks the TV for a picture of its screen and hands it to the assistant as an MCP image (JPEG or PNG) with
+one sentence. It is read-only: the TV writes a temporary file (`/tmp/homie-tv-screenshot.jpg`) and serves it.
+It exists to see what a TV shows, most of all a console on an HDMI input.
+
+**How it works.** The call `ssap://tv/executeOneShot` is undocumented by LG but used by open-source clients. The plugin
+sends it on a registered connection, as every other command. The TV replies with an `imageUri`, an address of the
+TV's own HTTP server (`http://` on port 3000 on older firmware, `https://` on 3001 with a self-signed certificate on
+newer). The plugin downloads the picture from the TV's address, whatever host the `imageUri` names (a TV often
+advertises `localhost` or its own name), with a short timeout, no redirects, no proxy and at most 10 MB. If the port
+does not answer, it tries the same path on the other of 3000/3001. The certificate of the HTTPS fetch is not verified
+(the TV has no other kind), which is why the request goes to the TV's address only.
+
+**What it asks for.** `DISPLAY` first: the whole screen as the TV composes it (the video plane, apps and menus), at
+960×540, the size the TV uses by default. webOS 4 turns a capture without a size down (`CAPTURE_ERROR_03`); a firmware that
+turns the size down is asked again without one. If the picture is flat black in the middle, the other methods follow:
+`SCREEN_WITH_SOURCE_VIDEO`, `VIDEO`, `SOURCE`; the first picture with something in it wins. When every method is
+black the first (`DISPLAY`) picture is returned with the words *black* and the methods tried, so the assistant, and
+the person, can see what the TV gave.
+
+**What the assistant gets.** A JPEG as the TV sent it, or a PNG (a small one unchanged); a picture over 300 KB or wider
+than 1280 pixels is shrunk by a whole factor and encoded again as a JPEG that fits in 300 KB. The structured result
+carries `width`, `height`, `bytes`, `mime`, `method`, `tried` and `black`.
+
+**Failures, in the words the tool uses:**
+
+| The TV says | The tool |
+|---|---|
+| nothing (off, not on the network) | the TV is off or not on the network: turn it on first |
+| `401 insufficient permissions` | this pairing does not allow screenshots: re-pair (remove the TV, add it again, pair it, so the TV issues a new key); newer firmware (webOS 6 and later) may block the call for outside apps altogether |
+| `404` / no such service | the firmware has no screenshot call |
+| `returnValue: false` or an error for every method | the TV refused: the picture of some sources is withheld; try another input or app |
+| a flat black picture in every method | the picture comes back, marked black: nothing is shown (no signal, the source asleep) or the content is copy-protected |
+
+**Permissions.** No source names the permission `executeOneShot` needs. The manifest the plugin registers with
+(aiowebostv's) already lists `CONTROL_TV_SCREEN` and `CONTROL_DISPLAY`, and the tools that used the same manifest
+(Home Assistant's own pairing, reused) took screenshots without a new prompt, so the manifest is unchanged. Re-pairing
+issues a key under the same manifest: it only helps when the TV granted this client less the first time. A pairing the
+TV still knows is confirmed without a new prompt, so a real re-pair means `tv_remove`, `tv_add` and a pairing again.
+
+**Protected content.** Whether a console on HDMI shows up depends on the TV: HDCP-protected pictures may be blacked out
+by the capture, and webOS 9.2.2 was seen to leave an HDMI *app's* picture out of a `DISPLAY` capture. The Home Assistant
+integration that does the same treats a flat black result in every method as "the TV withheld the video plane"
+(protected content). Nothing here circumvents that; the point of the tool is to find out what the TV hands over. Sources and what has not been checked on a real TV:
+[docs/progress/SCREENSHOT.md](../progress/SCREENSHOT.md).
 
 ## A forgotten key
 
@@ -97,6 +145,8 @@ with `tv_remove` and set it up again with `tv_add` and a pairing.
 - **Wake over Wi-Fi is flaky** on some models: the Wi-Fi chip may sleep in deep standby. Quick Start+ helps; a wired
   connection helps more. A TV in deep standby may not even answer ARP, and then `tv_list` shows it as `offline`
   rather than `off`, even though `tv_power_on` may still wake it.
+- **Screenshots are best effort.** The call is undocumented and differs between firmwares (size required or not, HTTP or
+  HTTPS picture, black for protected content, `401` on some newer TVs), and has not been tried on a real TV yet; see [docs/progress/SCREENSHOT.md](../progress/SCREENSHOT.md).
 - The volume applies to the TV's own speakers; with sound going to a soundbar or receiver it may do nothing.
 - The plugin finds TVs by IPv4 address only.
 

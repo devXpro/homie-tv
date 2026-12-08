@@ -69,6 +69,7 @@ tool has an English title and description for the model, and Russian texts for t
 | `tv_power_off` | Turn TV off | Выключить телевизор | assistant | standby |
 | `tv_set_volume` | Set TV volume | Громкость | assistant | `percent` 0–100, the TV's own speakers |
 | `tv_set_input` | Switch TV input | Источник | assistant | `input`: `tv` (live TV) or `hdmi1`…`hdmi4` |
+| `tv_screenshot` | Take a TV screenshot | Скриншот телевизора | assistant | a JPEG or PNG of what the TV shows now, as an MCP image plus one sentence; may come out black for copy-protected (HDCP) content, and says so. Read-only. [Details](docs/families/lg-webos.md#screenshots) |
 | `tv_discover` | Find TVs | Найти телевизоры | admin | SSDP search of the LAN, up to 10 s, with progress |
 | `tv_add` | Add a TV | Добавить телевизор | admin | adds the TV at `host`; reads its model, and its MAC address when the ARP table has it |
 | `tv_pair` | Pair a TV | Подключить кнопкой OK | admin | the TV shows a prompt; press OK on the remote (progress: «Нажмите OK на пульте телевизора»); then the TV's own MAC address is saved |
@@ -78,6 +79,11 @@ tool has an English title and description for the model, and Russian texts for t
 
 The assistant tools take an optional `tv` (id or name). With one TV it can be left out, so *"turn on the TV"* just
 works; with several, a wrong or missing name returns the list of TVs to choose from.
+
+`tv_screenshot` is how an assistant *sees* a TV, for example a console on an HDMI input. The TV decides what it hands over:
+copy-protected pictures (HDCP: some consoles, streaming apps, players) may be black or refused, and the tool says so.
+Newer LG firmware may refuse the call for outside apps. Re-pairing is the only thing the plugin can try for a missing
+permission. What is known and what still needs a live check: [docs/progress/SCREENSHOT.md](docs/progress/SCREENSHOT.md).
 
 Results are one short sentence (*"Living room TV is on."*). Failures say what to do: *"Living room TV did not wake up. Check that Mobile TV On → Turn on via Wi-Fi is enabled in
 the TV settings, or turn it on with the remote."*
